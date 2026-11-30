@@ -14,7 +14,7 @@ const vite = await createServer({
             ),
         },
     },
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
 const { classifyError } = await vite.ssrLoadModule('/src/errors.ts');

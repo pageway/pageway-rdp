@@ -6,9 +6,12 @@ import {
     legacyGraphics,
     desktopScaleFactor,
     deviceScaleFactor,
+    performanceFlags,
+    timezoneInfo,
 } from '@ird/rdp';
 import { initAppearance, t } from './settings';
 import { classifyError, type ClassifiedError } from './errors';
+import { browserTimezone, performanceFlagsFor, type ConnectionSpeed } from './connection';
 
 initAppearance();
 
@@ -20,6 +23,7 @@ const passwordInput = document.getElementById('password') as HTMLInputElement;
 const dynamicResolutionInput = document.getElementById('dynamic-resolution') as HTMLInputElement;
 const scaleModeInput = document.getElementById('scale-mode') as HTMLSelectElement;
 const graphicsModeInput = document.getElementById('graphics-mode') as HTMLSelectElement;
+const connectionSpeedInput = document.getElementById('connection-speed') as HTMLSelectElement;
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
 const statusEl = document.getElementById('status') as HTMLDivElement;
 const securityNotice = document.getElementById('security-notice')!;
@@ -55,6 +59,8 @@ dynamicResolutionInput.checked = localStorage.getItem('pageway.dynamicResolution
 const storedScale = localStorage.getItem('pageway.scale');
 scaleModeInput.value = storedScale === 'fit' || storedScale === 'full' ? storedScale : 'real';
 graphicsModeInput.value = localStorage.getItem('pageway.graphics') === 'compressed' ? 'compressed' : 'lossless';
+const storedSpeed = localStorage.getItem('pageway.connectionSpeed');
+connectionSpeedInput.value = storedSpeed === 'broadband' || storedSpeed === 'low' ? storedSpeed : 'lan';
 securityNotice.hidden = window.isSecureContext;
 document.getElementById('connection-host')!.textContent = window.location.hostname;
 
@@ -330,6 +336,7 @@ form.addEventListener('submit', async (event) => {
     localStorage.setItem('pageway.dynamicResolution', `${dynamicResolutionInput.checked}`);
     localStorage.setItem('pageway.scale', scaleModeInput.value);
     localStorage.setItem('pageway.graphics', graphicsModeInput.value);
+    localStorage.setItem('pageway.connectionSpeed', connectionSpeedInput.value);
 
     try {
         await ensureWasm();
@@ -370,6 +377,8 @@ form.addEventListener('submit', async (event) => {
             .withExtension(legacyGraphics(graphicsModeInput.value === 'lossless'))
             .withExtension(desktopScaleFactor(scale.desktop))
             .withExtension(deviceScaleFactor(scale.device))
+            .withExtension(performanceFlags(performanceFlagsFor(connectionSpeedInput.value as ConnectionSpeed)))
+            .withExtension(timezoneInfo(browserTimezone()))
             .build();
 
         const sessionInfo = await userInteraction.connect(config);

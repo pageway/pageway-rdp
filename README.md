@@ -17,6 +17,7 @@ Self-hosted remote desktop for a Windows PC, delivered through its own web page.
 - Runs directly on the controlled Windows PC and connects only to its local RDP service.
 - Uses IronRDP in the browser for CredSSP/NLA, desktop decoding, and rendering.
 - Supports dynamic resolution, HiDPI physical-pixel rendering, actual-size/fit/fill scaling, and 32-bit lossless or 16-bit compressed graphics.
+- Enables RDP 6.1 bulk compression, offers LAN/broadband/low-speed presets, and sends the browser's time zone and daylight-saving rules when connecting.
 - Provides fullscreen mode, Ctrl+Alt+Del, Windows key, a pinnable auto-hiding connection bar, and clipboard integration.
 - Includes Simplified Chinese and English interfaces, plus light, dark, and system themes.
 - Ships x64 and ARM64 installers.
@@ -72,7 +73,7 @@ Both trust options use HTTPS and WSS for the remote session. The local CA is res
 
 The connection bar provides fullscreen, Ctrl+Alt+Del, Windows key, clipboard, and disconnect controls. It is pinned by default. Unpin it to hide automatically after three seconds; move the pointer to the top edge to reveal it again. On HTTPS, Chromium can capture Windows shortcuts in fullscreen mode.
 
-The default display mode uses actual size, 32-bit lossless graphics, dynamic resolution, and physical pixels matching the local display scale. Open **Advanced** before connecting to choose fit/fill scaling or 16-bit compressed graphics.
+The default display mode uses actual size, 32-bit lossless graphics, dynamic resolution, the LAN preset, and physical pixels matching the local display scale. Open **Advanced** before connecting to choose fit/fill scaling, 16-bit compressed graphics, or the broadband/low-speed presets. The client sends the browser's time zone and daylight-saving rules; remote Windows must support and allow time zone redirection to apply them.
 
 On HTTPS, Chromium can synchronize text, HTML, and PNG clipboard content automatically. Firefox and HTTP sessions use the clipboard panel for manual text transfer.
 
@@ -114,15 +115,15 @@ Items marked **HTTPS** need an HTTPS page. Browsers disable the APIs they rely o
 
 ### Phase 2 (B) — Connection reliability, file upload, and smoothness
 
-RDP preparation and port detection are done; file upload and graphics improvements remain.
+RDP preparation, port detection, bulk compression, and experience presets are done; file upload, time zone redirection validation, automatic reconnection, and graphics improvements remain.
 
 - **RDP support checks (done)**: reject Windows editions without RDP hosting support at the start of installation. If a supported edition is missing host components, report that separately and stop; do not install or replace components.
 - **Automatic RDP preparation (done)**: enable local Remote Desktop, restore a disabled TermService, and start it. Report an explicit Group Policy prohibition without overriding it. Do not report readiness when preparation fails.
 - **Automatic RDP port detection (done)**: read and validate the port during installation, then read it again at gateway startup and before each new connection. Do not hard-code 3389 or require manual entry. Once an RDP port change takes effect, Pageway needs no reinstall. Report pending changes or listener failures without restarting RDP or adding public inbound rules for native RDP. System preparation runs only during administrator installation; the running gateway only checks state.
 - **Drag-and-drop upload**: drag files onto the remote screen, then paste them on the remote PC.
-- **Bulk compression**: enable RDP 6.1 bulk compression to reduce bandwidth.
-- **Connection speed presets**: LAN, broadband, and low-speed presets controlling desktop background, font smoothing, desktop composition, window contents while dragging, menu and window animation, and visual styles. LAN (everything on) is the default.
-- **Time zone redirection**: send the browser's time zone so the remote session shows local time.
+- **Bulk compression (done)**: enable RDP 6.1 bulk compression to reduce bandwidth.
+- **Connection speed presets (done)**: LAN, broadband, and low-speed presets controlling desktop background, font smoothing, desktop composition, window contents while dragging, menu and window animation, and visual styles. LAN (everything on) is the default.
+- **Time zone redirection**: send the browser's time zone and daylight-saving rules when connecting. Remote Windows must support and allow time zone redirection to apply them.
 - **Automatic reconnection**: retain the server's auto-reconnect information for the session lifetime, reconnect after a network drop, and show reconnection status. An intentional disconnect must not trigger reconnection.
 - **Graphics pipeline (RDPGFX)**: start with Planar, ClearCodec, and RemoteFX Progressive, then add H.264 AVC420/AVC444 decoding through WebCodecs (HTTPS). The color-depth option then follows mstsc's "Highest quality (32-bit)" meaning.
 - **Release check**: cover default and custom RDP ports, port changes, disabled services, policy restrictions, and missing components. Exercise upload, graphics negotiation, and reconnection, and compare image quality, smoothness, and bandwidth.
