@@ -8,6 +8,7 @@ import {
     deviceScaleFactor,
 } from '@ird/rdp';
 import { initAppearance, t } from './settings';
+import { classifyError, type ClassifiedError } from './errors';
 
 initAppearance();
 
@@ -20,7 +21,7 @@ const dynamicResolutionInput = document.getElementById('dynamic-resolution') as 
 const scaleModeInput = document.getElementById('scale-mode') as HTMLSelectElement;
 const graphicsModeInput = document.getElementById('graphics-mode') as HTMLSelectElement;
 const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
-const statusEl = document.getElementById('status') as HTMLParagraphElement;
+const statusEl = document.getElementById('status') as HTMLDivElement;
 const securityNotice = document.getElementById('security-notice')!;
 const sessionTools = document.getElementById('session-tools')!;
 const pinToggle = document.getElementById('pin-toggle') as HTMLButtonElement;
@@ -47,6 +48,7 @@ let sessionActive = false;
 let remoteClipboardReady = false;
 let toolbarPinned = localStorage.getItem('pageway.pinBar') !== 'false';
 let toolbarHovered = false;
+let displayedError: ClassifiedError | null = null;
 
 usernameInput.value = localStorage.getItem('pageway.username') || '';
 dynamicResolutionInput.checked = localStorage.getItem('pageway.dynamicResolution') !== 'false';
@@ -85,6 +87,7 @@ document.addEventListener('pageway:translated', () => {
     updatePinButton();
     updateFullscreenButton();
     updateConnectionSecurity();
+    renderError();
 });
 
 function ensureWasm(): Promise<void> {
@@ -114,8 +117,39 @@ function mountComponent(): HTMLElement {
 }
 
 function setStatus(message: string) {
+    displayedError = null;
     statusEl.hidden = false;
+    statusEl.removeAttribute('role');
+    statusEl.removeAttribute('data-tone');
     statusEl.textContent = message;
+}
+
+function setError(error: unknown) {
+    displayedError = classifyError(error);
+    renderError();
+}
+
+function renderError() {
+    if (!displayedError) {
+        return;
+    }
+
+    const message = document.createElement('p');
+    message.className = 'status-message';
+    message.textContent = t(displayedError.messageKey);
+
+    const details = document.createElement('details');
+    details.className = 'status-details';
+    const summary = document.createElement('summary');
+    summary.textContent = t('technicalDetails');
+    const raw = document.createElement('pre');
+    raw.textContent = displayedError.details;
+    details.append(summary, raw);
+
+    statusEl.replaceChildren(message, details);
+    statusEl.dataset.tone = 'error';
+    statusEl.setAttribute('role', 'alert');
+    statusEl.hidden = false;
 }
 
 function setClipboardStatus(message: string) {
@@ -143,9 +177,6 @@ function desktopSize() {
         height: Math.min(8192, Math.max(200, Math.floor(window.innerHeight * ratio))),
     };
 }
-
-const isIronError = (error: unknown): error is { backtrace(): string } =>
-    typeof error === 'object' && error !== null && typeof (error as any).backtrace === 'function';
 
 function resizeSession() {
     if (!sessionActive || !dynamicResolutionInput.checked) {
@@ -308,7 +339,11 @@ form.addEventListener('submit', async (event) => {
             await new Promise<void>((resolve, reject) => {
                 const timeout = window.setTimeout(() => {
                     window.clearInterval(timer);
-                    reject(new Error(t('componentInitTimeout')));
+                    reject(
+                        new Error(
+                            'PAGEWAY_COMPONENT_INIT_TIMEOUT|Remote desktop component initialization timed out after 15 seconds',
+                        ),
+                    );
                 }, 15000);
                 const timer = window.setInterval(() => {
                     if (userInteraction) {
@@ -353,11 +388,7 @@ form.addEventListener('submit', async (event) => {
         setStatus(`${t('sessionEnded')}: ${termination.reason()}`);
     } catch (error) {
         finishSession();
-        if (isIronError(error)) {
-            setStatus(error.backtrace());
-        } else {
-            setStatus(`${error}`);
-        }
+        setError(error);
     } finally {
         connectBtn.disabled = false;
     }

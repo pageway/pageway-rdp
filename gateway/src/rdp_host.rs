@@ -18,6 +18,67 @@ const RDP_PORT_KEY: &str =
 const RDP_POLICY_KEY: &str = "SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services";
 const RDP_POLICY_VALUE: &str = "fDenyTSConnections";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RdpHostErrorCode {
+    GroupPolicy,
+    DetectionFailed,
+    Unavailable,
+    InvalidPort,
+    PortMismatch,
+    ServiceStopped,
+    NotListening,
+}
+
+impl RdpHostErrorCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::GroupPolicy => "PAGEWAY_HOST_GROUP_POLICY",
+            Self::DetectionFailed => "PAGEWAY_HOST_DETECTION_FAILED",
+            Self::Unavailable => "PAGEWAY_HOST_UNAVAILABLE",
+            Self::InvalidPort => "PAGEWAY_HOST_INVALID_PORT",
+            Self::PortMismatch => "PAGEWAY_HOST_PORT_MISMATCH",
+            Self::ServiceStopped => "PAGEWAY_HOST_SERVICE_STOPPED",
+            Self::NotListening => "PAGEWAY_HOST_NOT_LISTENING",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RdpHostError {
+    code: RdpHostErrorCode,
+    source: anyhow::Error,
+}
+
+impl RdpHostError {
+    fn new(code: RdpHostErrorCode, source: anyhow::Error) -> Self {
+        Self { code, source }
+    }
+
+    fn detection(source: anyhow::Error) -> Self {
+        Self::new(RdpHostErrorCode::DetectionFailed, source)
+    }
+
+    fn unavailable(source: anyhow::Error) -> Self {
+        Self::new(RdpHostErrorCode::Unavailable, source)
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code.as_str()
+    }
+}
+
+impl std::fmt::Display for RdpHostError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:#}", self.source)
+    }
+}
+
+impl std::error::Error for RdpHostError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
 pub struct RdpHost {
     cache: Mutex<Option<(u16, u32)>>,
 }
@@ -29,18 +90,28 @@ impl RdpHost {
         }
     }
 
-    pub fn resolve(&self) -> Result<SocketAddr> {
-        let configured_port = read_dword(RDP_PORT_KEY, "PortNumber")?;
+    pub fn resolve(&self) -> std::result::Result<SocketAddr, RdpHostError> {
+        let configured_port =
+            read_dword(RDP_PORT_KEY, "PortNumber").map_err(RdpHostError::unavailable)?;
         let port = u16::try_from(configured_port)
             .ok()
             .filter(|port| *port != 0)
-            .ok_or_else(|| anyhow!("RDP port {configured_port} is invalid; expected 1 to 65535"))?;
-        let tcp_table = TcpTable::read()?;
-        let service = TermService::open()?;
-        let pid = service.status()?.dwProcessId;
+            .ok_or_else(|| {
+                RdpHostError::new(
+                    RdpHostErrorCode::InvalidPort,
+                    anyhow!("RDP port {configured_port} is invalid; expected 1 to 65535"),
+                )
+            })?;
+        let tcp_table = TcpTable::read().map_err(RdpHostError::detection)?;
+        let service = TermService::open().map_err(RdpHostError::unavailable)?;
+        let service_status = service.status().map_err(RdpHostError::detection)?;
+        let pid = service_status.dwProcessId;
         let current_port = tcp_table.find_listener(pid);
         if read_dword(RDP_POLICY_KEY, RDP_POLICY_VALUE).ok() == Some(1) {
-            return Err(anyhow!("Remote Desktop is disabled by Group Policy. Ask the Windows administrator to enable RDP; Pageway RDP will not override the policy."));
+            return Err(RdpHostError::new(
+                RdpHostErrorCode::GroupPolicy,
+                anyhow!("Remote Desktop is disabled by Group Policy. Ask the Windows administrator to enable RDP; Pageway RDP will not override the policy."),
+            ));
         }
 
         if current_port != Some(port) {
@@ -61,16 +132,25 @@ impl RdpHost {
             }
             match current_port {
                 Some(actual) => {
-                    return Err(anyhow!(
-                        "RDP is configured for port {port}, but TermService is still listening on port {actual}. Restart Remote Desktop Services outside an active session, then reconnect."
+                    return Err(RdpHostError::new(
+                        RdpHostErrorCode::PortMismatch,
+                        anyhow!(
+                            "RDP is configured for port {port}, but TermService is still listening on port {actual}. Restart Remote Desktop Services outside an active session, then reconnect."
+                        ),
                     ));
                 }
                 None => {
-                    if service.status()?.dwCurrentState != SERVICE_RUNNING {
-                        return Err(anyhow!("Remote Desktop Services (TermService) is not running. Restart Pageway RDP setup to prepare the native RDP service."));
+                    if service_status.dwCurrentState != SERVICE_RUNNING {
+                        return Err(RdpHostError::new(
+                            RdpHostErrorCode::ServiceStopped,
+                            anyhow!("Remote Desktop Services (TermService) is not running. Restart Pageway RDP setup to prepare the native RDP service."),
+                        ));
                     }
-                    return Err(anyhow!(
-                        "RDP is configured for port {port}, but TermService is not listening on it. Check the RDP listener and port availability. If the port was just changed, restart Remote Desktop Services outside an active session."
+                    return Err(RdpHostError::new(
+                        RdpHostErrorCode::NotListening,
+                        anyhow!(
+                            "RDP is configured for port {port}, but TermService is not listening on it. Check the RDP listener and port availability. If the port was just changed, restart Remote Desktop Services outside an active session."
+                        ),
                     ));
                 }
             }

@@ -449,19 +449,7 @@ async fn run_session(mut ws: WebSocket, state: &AppState) -> Result<()> {
                 Ok(address) => address,
                 Err(error) => {
                     tracing::warn!(%error, "Local RDP is not ready");
-                    let mut reason = format!("Local RDP is not ready: {error}");
-                    if reason.len() > 123 {
-                        let mut boundary = 123;
-                        while !reason.is_char_boundary(boundary) {
-                            boundary -= 1;
-                        }
-                        reason.truncate(boundary);
-                    }
-                    ws.send(Message::Close(Some(CloseFrame {
-                        code: 1011,
-                        reason: reason.into(),
-                    })))
-                    .await?;
+                    close_with_error(&mut ws, error.code(), &error.to_string()).await?;
                     return Ok(());
                 }
             }
@@ -470,16 +458,63 @@ async fn run_session(mut ws: WebSocket, state: &AppState) -> Result<()> {
     };
     tracing::info!(%destination, "Connecting to the local RDP service");
 
-    let mut tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(destination))
-        .await
-        .context("timed out connecting to the RDP server")?
-        .with_context(|| format!("failed to connect to the RDP server at {destination}"))?;
+    let mut tcp = match tokio::time::timeout(
+        Duration::from_secs(10),
+        TcpStream::connect(destination),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            let error = anyhow!(error).context(format!(
+                "failed to connect to the RDP server at {destination}"
+            ));
+            close_with_error(&mut ws, "PAGEWAY_RDP_CONNECT_FAILED", &format!("{error:#}")).await?;
+            return Err(error);
+        }
+        Err(_) => {
+            let error = anyhow!("timed out connecting to the RDP server at {destination}");
+            close_with_error(
+                &mut ws,
+                "PAGEWAY_RDP_CONNECT_TIMEOUT",
+                &format!("{error:#}"),
+            )
+            .await?;
+            return Err(error);
+        }
+    };
 
-    tcp.write_all(x224_connection_request.as_bytes()).await?;
-    let x224_connection_response = read_tpkt(&mut tcp).await?;
+    if let Err(error) = tcp.write_all(x224_connection_request.as_bytes()).await {
+        let error = anyhow!(error).context("failed to send the X.224 connection request");
+        close_with_error(
+            &mut ws,
+            "PAGEWAY_RDP_NEGOTIATION_FAILED",
+            &format!("{error:#}"),
+        )
+        .await?;
+        return Err(error);
+    }
+    let x224_connection_response = match read_tpkt(&mut tcp).await {
+        Ok(response) => response,
+        Err(error) => {
+            close_with_error(
+                &mut ws,
+                "PAGEWAY_RDP_NEGOTIATION_FAILED",
+                &format!("{error:#}"),
+            )
+            .await?;
+            return Err(error);
+        }
+    };
 
     let chain = Arc::new(Mutex::new(Vec::new()));
-    let tls_stream = tls_connect(tcp, &destination.to_string(), chain.clone()).await?;
+    let tls_stream = match tls_connect(tcp, &destination.to_string(), chain.clone()).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            close_with_error(&mut ws, "PAGEWAY_RDP_TLS_FAILED", &format!("{error:#}")).await?;
+            return Err(error);
+        }
+    };
 
     let response = RDCleanPathPdu::new_response(
         destination.to_string(),
@@ -493,6 +528,28 @@ async fn run_session(mut ws: WebSocket, state: &AppState) -> Result<()> {
     tracing::info!("RDCleanPath exchange complete, relaying session");
 
     relay(ws, tls_stream).await
+}
+
+async fn close_with_error(ws: &mut WebSocket, code: &str, detail: &str) -> Result<()> {
+    let reason = close_reason(code, detail);
+    ws.send(Message::Close(Some(CloseFrame {
+        code: 1011,
+        reason: reason.into(),
+    })))
+    .await?;
+    Ok(())
+}
+
+fn close_reason(code: &str, detail: &str) -> String {
+    let mut reason = format!("{code}|{detail}");
+    if reason.len() > 123 {
+        let mut boundary = 123;
+        while !reason.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        reason.truncate(boundary);
+    }
+    reason
 }
 
 async fn read_tpkt(stream: &mut TcpStream) -> Result<Vec<u8>> {
@@ -620,5 +677,25 @@ impl ServerCertVerifier for CaptureCerts {
         ring::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_reason_preserves_error_code_and_detail() {
+        assert_eq!(
+            close_reason("PAGEWAY_HOST_GROUP_POLICY", "disabled by policy"),
+            "PAGEWAY_HOST_GROUP_POLICY|disabled by policy"
+        );
+    }
+
+    #[test]
+    fn close_reason_truncates_at_utf8_boundaries() {
+        let reason = close_reason("PAGEWAY_HOST_DETECTION_FAILED", &"远程桌面".repeat(40));
+        assert!(reason.len() <= 123);
+        assert!(reason.starts_with("PAGEWAY_HOST_DETECTION_FAILED|"));
     }
 }
