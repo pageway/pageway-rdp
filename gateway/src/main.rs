@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod rdp_host;
 mod web_tls;
 
 use std::net::SocketAddr;
@@ -8,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
@@ -33,10 +34,16 @@ use web_tls::TrustInfo;
 
 #[derive(Clone)]
 struct AppState {
-    destination: String,
+    destination: Destination,
     static_dir: PathBuf,
     trust: Arc<TrustInfo>,
     tls: bool,
+}
+
+#[derive(Clone)]
+enum Destination {
+    Local(Arc<rdp_host::RdpHost>),
+    Explicit(SocketAddr),
 }
 
 #[derive(Deserialize, Default)]
@@ -49,7 +56,7 @@ struct FileConfig {
 
 struct Options {
     listen: SocketAddr,
-    destination: String,
+    destination: Destination,
     static_dir: PathBuf,
     config_dir: PathBuf,
     log: Option<PathBuf>,
@@ -57,7 +64,7 @@ struct Options {
 
 fn parse_args() -> Result<Options> {
     let mut listen: SocketAddr = "0.0.0.0:7172".parse().unwrap();
-    let mut destination = "127.0.0.1:3389".to_owned();
+    let mut destination = Destination::Local(Arc::new(rdp_host::RdpHost::new()));
     let mut static_dir = default_static_dir();
     let mut config_dir = default_config_dir();
     let mut log: Option<PathBuf> = None;
@@ -79,7 +86,7 @@ fn parse_args() -> Result<Options> {
                 .context("invalid listen address in config file")?;
         }
         if let Some(value) = file.destination {
-            destination = value;
+            destination = parse_destination(&value)?;
         }
         if let Some(value) = file.r#static {
             static_dir = PathBuf::from(value);
@@ -99,7 +106,8 @@ fn parse_args() -> Result<Options> {
                     .parse()?
             }
             "--destination" => {
-                destination = args.next().ok_or(anyhow!("--destination needs a value"))?
+                let value = args.next().ok_or(anyhow!("--destination needs a value"))?;
+                destination = parse_destination(&value)?;
             }
             "--static" => {
                 static_dir = PathBuf::from(args.next().ok_or(anyhow!("--static needs a value"))?)
@@ -123,6 +131,19 @@ fn parse_args() -> Result<Options> {
         config_dir,
         log,
     })
+}
+
+fn parse_destination(value: &str) -> Result<Destination> {
+    if value.eq_ignore_ascii_case("auto") || value.eq_ignore_ascii_case("local") {
+        return Ok(Destination::Local(Arc::new(rdp_host::RdpHost::new())));
+    }
+    let address: SocketAddr = value.parse().with_context(|| {
+        format!("invalid RDP destination {value}; use auto or an IP address with a port")
+    })?;
+    if !address.ip().is_loopback() {
+        return Err(anyhow!("RDP destination must be on this PC"));
+    }
+    Ok(Destination::Explicit(address))
 }
 
 fn default_config_dir() -> PathBuf {
@@ -154,12 +175,30 @@ async fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("--check-rdp") {
+        let address = rdp_host::RdpHost::new().resolve()?;
+        print!("RDP listener: {address}\r\n");
+        return Ok(());
+    }
 
     let options = parse_args()?;
     init_logging(options.log.as_deref())?;
 
     let listen = options.listen;
-    tracing::info!(%listen, destination = %options.destination, "Pageway RDP starting");
+    tracing::info!(%listen, "Pageway RDP starting");
+    match &options.destination {
+        Destination::Local(host) => match tokio::task::block_in_place(|| host.resolve()) {
+            Ok(address) => {
+                tracing::info!(port = address.port(), "Detected the local RDP listener")
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Local RDP is not ready; it will be checked again for each connection")
+            }
+        },
+        Destination::Explicit(address) => {
+            tracing::info!(%address, "Using the configured local RDP destination");
+        }
+    }
     let web_tls = web_tls::load_or_create(&options.config_dir)?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(fingerprint = %web_tls.trust.fingerprint, "HTTPS ready");
@@ -398,7 +437,38 @@ async fn run_session(mut ws: WebSocket, state: &AppState) -> Result<()> {
 
     tracing::info!(destination = %requested, "RDCleanPath request");
 
-    let destination = &state.destination;
+    let destination = match &state.destination {
+        Destination::Local(host) => {
+            match tokio::task::spawn_blocking({
+                let host = host.clone();
+                move || host.resolve()
+            })
+            .await
+            .context("RDP detection task failed")?
+            {
+                Ok(address) => address,
+                Err(error) => {
+                    tracing::warn!(%error, "Local RDP is not ready");
+                    let mut reason = format!("Local RDP is not ready: {error}");
+                    if reason.len() > 123 {
+                        let mut boundary = 123;
+                        while !reason.is_char_boundary(boundary) {
+                            boundary -= 1;
+                        }
+                        reason.truncate(boundary);
+                    }
+                    ws.send(Message::Close(Some(CloseFrame {
+                        code: 1011,
+                        reason: reason.into(),
+                    })))
+                    .await?;
+                    return Ok(());
+                }
+            }
+        }
+        Destination::Explicit(address) => *address,
+    };
+    tracing::info!(%destination, "Connecting to the local RDP service");
 
     let mut tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(destination))
         .await
@@ -409,10 +479,10 @@ async fn run_session(mut ws: WebSocket, state: &AppState) -> Result<()> {
     let x224_connection_response = read_tpkt(&mut tcp).await?;
 
     let chain = Arc::new(Mutex::new(Vec::new()));
-    let tls_stream = tls_connect(tcp, destination, chain.clone()).await?;
+    let tls_stream = tls_connect(tcp, &destination.to_string(), chain.clone()).await?;
 
     let response = RDCleanPathPdu::new_response(
-        destination.clone(),
+        destination.to_string(),
         x224_connection_response,
         chain.lock().expect("chain lock").clone(),
     )?

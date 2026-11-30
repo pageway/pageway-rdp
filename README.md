@@ -38,7 +38,7 @@ Download the appropriate installer from [Releases](https://github.com/pageway/pa
 | x64 (AMD64) | `Pageway-RDP-Setup-1.0.0-windows-x64.exe` |
 | ARM64 | `Pageway-RDP-Setup-1.0.0-windows-arm64.exe` |
 
-The bilingual installer requires administrator approval and defaults to port `7172`. It enables Remote Desktop, adds a firewall exception for Pageway RDP, and starts Pageway RDP after Windows sign-in.
+The bilingual installer requires administrator approval and defaults to web port `7172`. It enables Remote Desktop, restores and starts a disabled TermService, detects the actual RDP listener, adds a firewall exception for Pageway RDP, and starts Pageway RDP after Windows sign-in. Setup stops with an explicit error if Group Policy prohibits Remote Desktop; it does not override the policy.
 
 The last page of the installer lists this PC's addresses, for example:
 
@@ -76,11 +76,11 @@ The default display mode uses actual size, 32-bit lossless graphics, dynamic res
 
 On HTTPS, Chromium can synchronize text, HTML, and PNG clipboard content automatically. Firefox and HTTP sessions use the clipboard panel for manual text transfer.
 
-Audio, printing, file transfer, microphone, and camera are not available yet; see the [Roadmap](#roadmap).
+Audio, printing, file upload, and microphone redirection are not available yet; see the [Roadmap](#roadmap).
 
 ## Settings and uninstall
 
-Run the installer again to change the web port. Pageway RDP always connects to this PC's own Remote Desktop service (port 3389); it is not an intermediate RDP proxy.
+Run the installer again to change the web port. Pageway RDP detects the native RDP port during installation, at gateway startup, and before each new connection. Once an RDP port change takes effect in Windows, no Pageway reinstallation is needed. If the configured and listening ports differ, the connection reports that the change is still pending; Pageway does not restart Remote Desktop Services. It connects only to this PC's own RDP service and is not an intermediate RDP proxy.
 
 Configuration, logs, and local certificates are stored in `%LOCALAPPDATA%\Pageway RDP`:
 
@@ -100,7 +100,7 @@ Uninstalling does not disable Windows Remote Desktop, because it may have been e
 
 ## Roadmap
 
-Pageway RDP aims to offer what the native Windows Remote Desktop client (mstsc) offers wherever a browser allows it, and to handle each feature the way mstsc does. The work is split into four phases; each phase is tested on real Windows hosts and released as its own minor version. The product boundary is the same in every phase: Pageway RDP connects only to the PC's own Remote Desktop service, has no central server, and installs no Windows components.
+Pageway RDP focuses on everyday remote desktop use, handling the capabilities below as closely as possible to the native Windows Remote Desktop client (mstsc). The foundation phase was completed in 1.0.0; the remaining work is grouped into phases B and C, each tested on real Windows hosts and released as its own minor version. The product boundary is the same in every phase: Pageway RDP connects only to the PC's own Remote Desktop service, has no central server, and installs no Windows components. Except for items marked as done, these are future goals rather than current features.
 
 Items marked **HTTPS** need an HTTPS page. Browsers disable the APIs they rely on in limited mode.
 
@@ -112,49 +112,45 @@ Items marked **HTTPS** need an HTTPS page. Browsers disable the APIs they rely o
 - Fullscreen, an mstsc-style connection bar, and Windows shortcut capture in fullscreen.
 - Text, HTML, and image clipboard on HTTPS, with the manual text panel as the HTTP fallback.
 
-### Phase 2 — Local resources
+### Phase 2 (B) — Connection reliability, file upload, and smoothness
 
-Corresponds to the **Local Resources** tab in mstsc.
+RDP preparation and port detection are done; file upload and graphics improvements remain.
+
+- **RDP support checks (done)**: reject Windows editions without RDP hosting support at the start of installation. If a supported edition is missing host components, report that separately and stop; do not install or replace components.
+- **Automatic RDP preparation (done)**: enable local Remote Desktop, restore a disabled TermService, and start it. Report an explicit Group Policy prohibition without overriding it. Do not report readiness when preparation fails.
+- **Automatic RDP port detection (done)**: read and validate the port during installation, then read it again at gateway startup and before each new connection. Do not hard-code 3389 or require manual entry. Once an RDP port change takes effect, Pageway needs no reinstall. Report pending changes or listener failures without restarting RDP or adding public inbound rules for native RDP. System preparation runs only during administrator installation; the running gateway only checks state.
+- **Drag-and-drop upload**: drag files onto the remote screen, then paste them on the remote PC.
+- **Bulk compression**: enable RDP 6.1 bulk compression to reduce bandwidth.
+- **Connection speed presets**: LAN, broadband, and low-speed presets controlling desktop background, font smoothing, desktop composition, window contents while dragging, menu and window animation, and visual styles. LAN (everything on) is the default.
+- **Time zone redirection**: send the browser's time zone so the remote session shows local time.
+- **Automatic reconnection**: retain the server's auto-reconnect information for the session lifetime, reconnect after a network drop, and show reconnection status. An intentional disconnect must not trigger reconnection.
+- **Graphics pipeline (RDPGFX)**: start with Planar, ClearCodec, and RemoteFX Progressive, then add H.264 AVC420/AVC444 decoding through WebCodecs (HTTPS). The color-depth option then follows mstsc's "Highest quality (32-bit)" meaning.
+- **Release check**: cover default and custom RDP ports, port changes, disabled services, policy restrictions, and missing components. Exercise upload, graphics negotiation, and reconnection, and compare image quality, smoothness, and bandwidth.
+
+### Phase 3 (C) — Audio, printing, and mobile experience
+
+Complete the remaining local resources and improve phone and tablet operation.
 
 - **Remote audio**, with the same three options as mstsc:
   - *Play on this computer* (default): play remote sound in the browser, starting with PCM and then adding IMA-ADPCM to save bandwidth. Works on HTTP as well.
   - *Play on remote computer*: leave sound on the remote PC.
-  - *Do not play*: the current behavior.
-- **Printing**: enabled by default, as in mstsc. A virtual printer based on the `Microsoft Print to PDF` driver appears in the remote session; each print job opens as a PDF in a new browser tab, from which it can be printed locally.
-- **File transfer**: drag files onto the remote screen to paste them on the remote PC; files copied on the remote PC are offered as browser downloads. Mapping a local folder as a remote drive is in Phase 4.
-- **Audio recording** (HTTPS): send the local microphone to the remote PC. Off by default, as in mstsc.
-- **Release check**: a remote system sound plays locally; printing from Notepad produces a PDF in the browser; drag-and-drop upload and remote-copy download work; the microphone records in the remote session.
-
-### Phase 3 — Smoothness
-
-Corresponds to the **Experience** tab in mstsc and to the graphics channel mstsc uses by default.
-
-- **Bulk compression**: enable RDP 6.1 bulk compression to reduce bandwidth at almost no cost.
-- **Connection speed presets**: LAN, broadband, and low-speed presets, as in mstsc, controlling desktop background, font smoothing, desktop composition, window contents while dragging, menu and window animation, and visual styles. LAN (everything on) is the default.
-- **Time zone redirection**: send the browser's time zone so the remote session shows local time.
-- **Automatic reconnection**: keep the server's auto-reconnect cookie, reconnect automatically after a network drop, and show an mstsc-style "Reconnecting" overlay.
-- **Graphics pipeline (RDPGFX)**: the change with the largest effect on smoothness and bandwidth. Start with codecs that need no external decoder (Planar, ClearCodec, RemoteFX Progressive), then add H.264 AVC420/AVC444 decoding through WebCodecs (HTTPS). The color-depth option then follows mstsc's "Highest quality (32-bit)" meaning.
-- **Release check**: the graphics channel is negotiated with the server; cutting the network reconnects the session automatically.
-
-### Phase 4 — Experimental
-
-These depend on newer or browser-specific APIs.
-
-- **Multiple monitors** (HTTPS, Chromium): use the Window Management API to span the session across local monitors.
-- **Touch input**: send touch gestures to the remote PC as RDP multi-touch input.
-- **Camera** (HTTPS): redirect the local camera to the remote PC, encoding video with WebCodecs.
-- **Mobile soft keyboard**: type into the remote session with the on-screen keyboard of a phone or tablet.
-- **Local folder as a remote drive** (Chromium): map a folder chosen in the browser as a drive in the remote session.
+  - *Do not play*.
+- **Printing**: enable a virtual printer based on the `Microsoft Print to PDF` driver by default. Receive the PDF in the browser for preview, download, or local printing.
+- **Audio recording** (HTTPS): send the local microphone to the remote PC. Off by default and enabled through browser permission.
+- **Touch input**: send touch gestures as RDP multi-touch input and verify tapping, dragging, and scrolling.
+- **Native mobile keyboard**: use the phone or tablet's system keyboard and input method for Chinese composition, English text, deletion, and newlines. Adapt the visible area when the keyboard opens or closes; do not build a full custom keyboard. Add only common special keys and shortcuts such as Esc, Tab, arrow keys, Ctrl/Alt/Win combinations, and Ctrl+Alt+Del. Provide buttons for system-reserved keys rather than promising to capture them all.
+- **Release check**: verify remote sound, PDF printing, and microphone recording. Exercise native keyboards, Chinese input methods, touch, shortcuts, and keyboard-open layouts on Android and iOS/iPadOS.
 
 ### Not planned
 
+- Remote-file downloads, multiple monitors, camera redirection, and local-folder drive mapping.
 - Smart cards, serial and parallel ports, USB, and other Plug and Play devices: browsers do not provide the device access these require. WebUSB covers only a few devices and remains a research item.
 - RD Gateway, server redirection, and UDP transport: outside Pageway RDP's product boundary, or unavailable in browsers.
 
 ## Architecture
 
 ```text
-Browser (IronRDP WASM) ── WebSocket / RDCleanPath ──> Pageway RDP gateway ── TLS ──> Local RDP service (3389)
+Browser (IronRDP WASM) ── WebSocket / RDCleanPath ──> Pageway RDP gateway ── TLS ──> Local RDP service (auto-detected port)
 ```
 
 The browser performs CredSSP/NLA, desktop decoding, and rendering. The Rust gateway handles protocol ingress, TLS termination, and bidirectional byte relay.

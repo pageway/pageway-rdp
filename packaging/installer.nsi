@@ -84,16 +84,24 @@ LangString ConfigSubtitle ${LANG_ENGLISH} "Only the web port needs to be configu
 LangString ConfigSubtitle ${LANG_SIMPCHINESE} "只需设置网页端口。"
 LangString PortLabel ${LANG_ENGLISH} "Web port (default: 7172)"
 LangString PortLabel ${LANG_SIMPCHINESE} "网页端口（默认：7172）"
-LangString PreparationHint ${LANG_ENGLISH} "Setup enables Windows Remote Desktop, allows Pageway RDP through Windows Firewall, and starts it when you sign in."
-LangString PreparationHint ${LANG_SIMPCHINESE} "安装将启用本机远程桌面、允许 Pageway RDP 通过防火墙，并在登录 Windows 后自动启动。"
+LangString PreparationHint ${LANG_ENGLISH} "Setup enables Windows Remote Desktop, detects its port automatically, allows Pageway RDP through Windows Firewall, and starts it when you sign in."
+LangString PreparationHint ${LANG_SIMPCHINESE} "安装将启用本机远程桌面并自动识别其端口，允许 Pageway RDP 通过防火墙，并在登录 Windows 后自动启动。"
 LangString InvalidPort ${LANG_ENGLISH} "Enter a port from 1 to 65535."
 LangString InvalidPort ${LANG_SIMPCHINESE} "请输入 1 到 65535 之间的端口。"
 LangString UnsupportedWindows ${LANG_ENGLISH} "Pageway RDP requires Windows 10 or later, or Windows Server 2016 or later."
 LangString UnsupportedWindows ${LANG_SIMPCHINESE} "Pageway RDP 需要 Windows 10 或更高版本，或 Windows Server 2016 或更高版本。"
-LangString MissingRdpHost ${LANG_ENGLISH} "This Windows edition does not include the Remote Desktop host component. Use Windows Pro, Enterprise, Education, or Server. Pageway RDP does not install Windows components."
-LangString MissingRdpHost ${LANG_SIMPCHINESE} "当前 Windows 版本没有远程桌面宿主组件。请使用专业版、企业版、教育版或服务器版。Pageway RDP 不会安装 Windows 组件。"
-LangString SystemConfigFailed ${LANG_ENGLISH} "Windows Remote Desktop or firewall setup was not completed, so other devices may not be able to connect. Check the installation log and run the installer again."
-LangString SystemConfigFailed ${LANG_SIMPCHINESE} "Windows 远程桌面或防火墙配置未完成，其他设备可能无法连接。请检查安装日志后重新运行安装程序。"
+LangString UnsupportedEdition ${LANG_ENGLISH} "This Windows edition cannot host Remote Desktop connections. Use Windows Pro, Enterprise, Education, or Server."
+LangString UnsupportedEdition ${LANG_SIMPCHINESE} "当前 Windows 版本不能作为远程桌面被控端。请使用专业版、企业版、教育版或服务器版。"
+LangString MissingRdpHost ${LANG_ENGLISH} "The native Remote Desktop host components are missing on this supported Windows edition. Pageway RDP will not install or replace Windows components."
+LangString MissingRdpHost ${LANG_SIMPCHINESE} "此 Windows 版本支持远程桌面，但原生远程桌面宿主组件缺失。Pageway RDP 不会安装或替换 Windows 组件。"
+LangString PolicyBlocksRdp ${LANG_ENGLISH} "Remote Desktop is disabled by Group Policy. Ask your Windows administrator to enable it; setup will not override the policy."
+LangString PolicyBlocksRdp ${LANG_SIMPCHINESE} "组策略已禁止本机远程桌面。请联系 Windows 管理员启用；安装程序不会覆盖该策略。"
+LangString InvalidRdpPort ${LANG_ENGLISH} "The native RDP port setting is missing or invalid. Pageway RDP does not change the RDP port."
+LangString InvalidRdpPort ${LANG_SIMPCHINESE} "原生远程桌面端口配置缺失或无效。Pageway RDP 不会修改远程桌面端口。"
+LangString SystemConfigFailed ${LANG_ENGLISH} "Windows Remote Desktop setup failed. Setup cannot finish because the native RDP service is not ready. Check the installation log; no Windows components or policy settings were replaced."
+LangString SystemConfigFailed ${LANG_SIMPCHINESE} "Windows 远程桌面准备失败，原生服务尚未就绪，无法完成安装。请检查安装日志；未替换 Windows 组件或组策略。"
+LangString FirewallFailed ${LANG_ENGLISH} "Pageway RDP could not add its Windows Firewall rule. Check the installation log and run the installer again."
+LangString FirewallFailed ${LANG_SIMPCHINESE} "无法添加 Pageway RDP 的防火墙规则。请检查安装日志后重新运行安装程序。"
 LangString TaskFailed ${LANG_ENGLISH} "Pageway RDP could not be started automatically. Check the installation log and run the installer again."
 LangString TaskFailed ${LANG_SIMPCHINESE} "Pageway RDP 无法自动启动。请检查安装日志，并重新运行安装程序。"
 LangString FinishText ${LANG_ENGLISH} "Pageway RDP is installed and starts when you sign in to Windows.$\r$\n$\r$\nOn another device on the same network, open one of these addresses in a browser:"
@@ -111,28 +119,75 @@ Var Port
 Var ConfigDir
 Var RemoveData
 Var Addresses
-Var SystemFailed
 
 Function .onInit
   !insertmacro MUI_LANGDLL_DISPLAY
   ${IfNot} ${AtLeastWin10}
-    MessageBox MB_ICONSTOP|MB_OK "$(UnsupportedWindows)"
+    MessageBox MB_ICONSTOP|MB_OK "$(UnsupportedWindows)" /SD IDOK
     Abort
   ${EndIf}
   SetRegView 64
-  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "EditionID"
-  StrCmp $0 "" missing_rdp_host
-  StrCpy $1 $0 4
-  StrCmp $1 "Core" missing_rdp_host
+  ClearErrors
+  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "InstallationType"
+  ${If} ${Errors}
+    Goto unsupported_edition
+  ${EndIf}
+  ReadRegStr $1 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "EditionID"
+  ${If} $1 == ""
+    Goto unsupported_edition
+  ${EndIf}
+  StrCpy $2 $1 4
+  ${If} $2 == "Core"
+    Goto unsupported_edition
+  ${EndIf}
+  ${If} $0 == "Client"
+    ${AndIf} $1 != "Professional"
+    ${AndIf} $1 != "ProfessionalN"
+    ${AndIf} $1 != "ProfessionalWMC"
+    ${AndIf} $1 != "Enterprise"
+    ${AndIf} $1 != "EnterpriseN"
+    ${AndIf} $1 != "EnterpriseS"
+    ${AndIf} $1 != "EnterpriseSN"
+    ${AndIf} $1 != "EnterpriseG"
+    ${AndIf} $1 != "EnterpriseGN"
+    ${AndIf} $1 != "Education"
+    ${AndIf} $1 != "EducationN"
+    ${AndIf} $1 != "ProfessionalEducation"
+    ${AndIf} $1 != "ProfessionalEducationN"
+    ${AndIf} $1 != "ProfessionalWorkstation"
+    ${AndIf} $1 != "ProfessionalWorkstationN"
+    Goto unsupported_edition
+  ${EndIf}
   ClearErrors
   ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Services\TermService" "Start"
   IfErrors missing_rdp_host
   ClearErrors
   ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Control\Terminal Server" "fDenyTSConnections"
   IfErrors missing_rdp_host
+  ClearErrors
+  ReadRegDWORD $0 HKLM "SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" "fDenyTSConnections"
+  ${IfNot} ${Errors}
+    ${If} $0 == 1
+      MessageBox MB_ICONSTOP|MB_OK "$(PolicyBlocksRdp)" /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" "PortNumber"
+  IfErrors invalid_rdp_port
+  ${If} $0 < 1
+  ${OrIf} $0 > 65535
+    Goto invalid_rdp_port
+  ${EndIf}
   Goto rdp_host_present
+  unsupported_edition:
+    MessageBox MB_ICONSTOP|MB_OK "$(UnsupportedEdition)" /SD IDOK
+    Abort
   missing_rdp_host:
-    MessageBox MB_ICONSTOP|MB_OK "$(MissingRdpHost)"
+    MessageBox MB_ICONSTOP|MB_OK "$(MissingRdpHost)" /SD IDOK
+    Abort
+  invalid_rdp_port:
+    MessageBox MB_ICONSTOP|MB_OK "$(InvalidRdpPort)" /SD IDOK
     Abort
   rdp_host_present:
   SetShellVarContext current
@@ -197,7 +252,6 @@ FunctionEnd
 Section "Install"
   SetRegView 64
   SetShellVarContext all
-  StrCpy $SystemFailed 0
   nsExec::ExecToLog 'schtasks.exe /End /TN "${PRODUCT_NAME}"'
   nsExec::ExecToLog 'taskkill.exe /F /IM pageway-rdp.exe'
   SetOutPath $INSTDIR
@@ -207,41 +261,54 @@ Section "Install"
   File /r "${WEB_DIR}\*.*"
 
   SetDetailsPrint both
-  CreateDirectory $ConfigDir
-  ClearErrors
-  FileOpen $0 "$ConfigDir\config.json" w
-  ${If} ${Errors}
-    StrCpy $SystemFailed 1
-  ${Else}
-    FileWrite $0 '{$\r$\n  "listen": "0.0.0.0:$Port",$\r$\n  "destination": "127.0.0.1:3389"$\r$\n}$\r$\n'
-    FileClose $0
-  ${EndIf}
-
   ClearErrors
   WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Control\Terminal Server" "fDenyTSConnections" 0
+  IfErrors rdp_prepare_failed
   ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Services\TermService" "Start"
   ${If} $0 == 4
+    ClearErrors
     WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\TermService" "Start" 3
-  ${EndIf}
-  ${If} ${Errors}
-    StrCpy $SystemFailed 1
+    IfErrors rdp_prepare_failed
   ${EndIf}
   nsExec::ExecToLog 'sc.exe start TermService'
   Pop $0
   ${If} $0 != 0
   ${AndIf} $0 != 1056
-    StrCpy $SystemFailed 1
+    Goto rdp_prepare_failed
+  ${EndIf}
+  nsExec::ExecToLog 'sc.exe queryex TermService'
+  Pop $0
+  ${If} $0 != 0
+    Goto rdp_prepare_failed
+  ${EndIf}
+  nsExec::ExecToStack 'cmd.exe /D /C ""$INSTDIR\pageway-rdp.exe" --check-rdp 2>&1"'
+  Pop $0
+  Pop $1
+  DetailPrint $1
+  ${If} $0 != 0
+    Goto rdp_prepare_failed
+  ${EndIf}
+  Goto rdp_ready
+  rdp_prepare_failed:
+    MessageBox MB_ICONSTOP|MB_OK "$(SystemConfigFailed)" /SD IDOK
+    Abort
+  rdp_ready:
+
+  CreateDirectory $ConfigDir
+  ClearErrors
+  FileOpen $0 "$ConfigDir\config.json" w
+  ${If} ${Errors}
+    Abort
+  ${Else}
+    FileWrite $0 '{$\r$\n  "listen": "0.0.0.0:$Port"$\r$\n}$\r$\n'
+    FileClose $0
   ${EndIf}
 
   nsExec::ExecToLog 'netsh.exe advfirewall firewall delete rule name="${PRODUCT_NAME}"'
   nsExec::ExecToLog 'netsh.exe advfirewall firewall add rule name="${PRODUCT_NAME}" dir=in action=allow program="$INSTDIR\pageway-rdp.exe" protocol=TCP profile=any enable=yes'
   Pop $0
   ${If} $0 != 0
-    StrCpy $SystemFailed 1
-  ${EndIf}
-
-  ${If} $SystemFailed != 0
-    MessageBox MB_ICONEXCLAMATION|MB_OK "$(SystemConfigFailed)" /SD IDOK
+    MessageBox MB_ICONEXCLAMATION|MB_OK "$(FirewallFailed)" /SD IDOK
   ${EndIf}
 
   WriteRegStr HKLM "${SETTINGS_KEY}" "InstallLocation" "$INSTDIR"
