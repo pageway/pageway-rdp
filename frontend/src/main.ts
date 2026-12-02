@@ -56,6 +56,9 @@ const fileTransferDismiss = document.getElementById('file-transfer-dismiss') as 
 const fileTransferHint = document.getElementById('file-transfer-hint')!;
 const notificationToast = document.getElementById('notification-toast')!;
 const notificationToastMessage = document.getElementById('notification-toast-message')!;
+const reconnectOverlay = document.getElementById('reconnect-overlay')!;
+const reconnectTitle = reconnectOverlay.querySelector('h2')!;
+const reconnectAttempt = document.getElementById('reconnect-attempt')!;
 
 const UPLOAD_IDLE_CLOSE_MS = 1000;
 
@@ -85,6 +88,11 @@ let activeUpload: ActiveUpload | null = null;
 let uploadSequence = 0;
 let pendingPaste: { timer: number } | null = null;
 let warningToastTimer: number | undefined;
+let reconnectedTimer: number | undefined;
+let disconnectRequested = false;
+let reconnecting = false;
+let reconnectAttemptNumber = 0;
+let reconnectMaximumAttempts = 20;
 
 usernameInput.value = localStorage.getItem('pageway.username') || '';
 dynamicResolutionInput.checked = localStorage.getItem('pageway.dynamicResolution') !== 'false';
@@ -126,6 +134,10 @@ document.addEventListener('pageway:translated', () => {
     updateFullscreenButton();
     updateConnectionSecurity();
     renderError();
+    if (reconnecting) {
+        reconnectTitle.textContent = t('reconnecting');
+        renderReconnectAttempt();
+    }
 });
 
 function ensureWasm(): Promise<void> {
@@ -317,6 +329,43 @@ function clearPendingPaste() {
     }
 }
 
+function renderReconnectAttempt() {
+    reconnectAttempt.textContent = t('reconnectAttempt')
+        .replace('{attempt}', `${reconnectAttemptNumber}`)
+        .replace('{maximum}', `${reconnectMaximumAttempts}`);
+}
+
+function showReconnecting(attempt: number, maximumAttempts: number) {
+    window.clearTimeout(reconnectedTimer);
+    reconnecting = true;
+    reconnectAttemptNumber = attempt;
+    reconnectMaximumAttempts = maximumAttempts;
+    reconnectTitle.textContent = t('reconnecting');
+    renderReconnectAttempt();
+    reconnectOverlay.hidden = false;
+    sessionTools.hidden = true;
+    clearPendingPaste();
+    fileTransferProvider?.cancelUpload();
+    setActiveUpload(null);
+    fileTransferPanel.hidden = true;
+    filePicker.value = '';
+    clearWarningToast();
+    clipboardDialog.close();
+    remoteClipboardReady = false;
+    clipboardOpen.classList.remove('has-update');
+}
+
+function showReconnected() {
+    reconnecting = false;
+    reconnectTitle.textContent = t('reconnected');
+    reconnectAttempt.textContent = '';
+    reconnectedTimer = window.setTimeout(() => {
+        reconnectOverlay.hidden = true;
+    }, 600);
+    sessionTools.hidden = false;
+    showToolbar();
+}
+
 function mountComponent(): HTMLElement {
     const el = document.createElement('iron-remote-desktop');
     el.setAttribute('scale', scaleModeInput.value);
@@ -327,6 +376,8 @@ function mountComponent(): HTMLElement {
         fileTransferProvider = new RdpFileTransferProvider({ chunkSize: 64 * 1024 });
         configureFileTransfer(fileTransferProvider);
         userInteraction.enableFileTransfer(fileTransferProvider);
+        userInteraction.onReconnectingCallback(showReconnecting);
+        userInteraction.onReconnectedCallback(showReconnected);
         userInteraction.onClipboardRemoteUpdateCallback(() => {
             remoteClipboardReady = true;
             clipboardOpen.classList.add('has-update');
@@ -486,7 +537,14 @@ fullscreenToggle.addEventListener('click', async () => {
 
 document.getElementById('ctrl-alt-del')!.addEventListener('click', () => userInteraction?.ctrlAltDel());
 document.getElementById('windows-key')!.addEventListener('click', () => userInteraction?.metaKey());
-document.getElementById('disconnect')!.addEventListener('click', () => userInteraction?.shutdown());
+
+function disconnectSession() {
+    disconnectRequested = true;
+    userInteraction?.shutdown();
+}
+
+document.getElementById('disconnect')!.addEventListener('click', disconnectSession);
+document.getElementById('reconnect-disconnect')!.addEventListener('click', disconnectSession);
 
 clipboardOpen.addEventListener('click', () => {
     showToolbar();
@@ -645,6 +703,9 @@ screenView.addEventListener('drop', async (event) => {
 
 function finishSession() {
     sessionActive = false;
+    reconnecting = false;
+    window.clearTimeout(reconnectedTimer);
+    reconnectOverlay.hidden = true;
     clearPendingPaste();
     setActiveUpload(null);
     fileTransferProvider?.dispose();
@@ -670,6 +731,7 @@ form.addEventListener('submit', async (event) => {
     event.preventDefault();
 
     connectBtn.disabled = true;
+    disconnectRequested = false;
     setStatus(t('connecting'));
     localStorage.setItem('pageway.username', usernameInput.value);
     localStorage.setItem('pageway.dynamicResolution', `${dynamicResolutionInput.checked}`);
@@ -736,7 +798,11 @@ form.addEventListener('submit', async (event) => {
         setStatus(`${t('sessionEnded')}: ${termination.reason()}`);
     } catch (error) {
         finishSession();
-        setError(error);
+        if (disconnectRequested) {
+            setStatus(t('sessionEnded'));
+        } else {
+            setError(error);
+        }
     } finally {
         connectBtn.disabled = false;
     }

@@ -36,6 +36,64 @@
   display: none !important;
 }
 
+.reconnect-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(16, 16, 18, 0.68);
+  backdrop-filter: blur(3px);
+}
+
+.reconnect-card {
+  width: min(320px, 100%);
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  text-align: center;
+}
+
+.reconnect-card h2 {
+  margin: 16px 0 8px;
+  font-size: 18px;
+}
+
+.reconnect-card p {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reconnect-card button {
+  min-width: 112px;
+}
+
+.reconnect-spinner {
+  display: inline-block;
+  width: 30px;
+  height: 30px;
+  border: 3px solid var(--border);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: reconnect-spin 0.9s linear infinite;
+}
+
+@keyframes reconnect-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reconnect-spinner {
+    animation-duration: 2s;
+  }
+}
+
 html,
 body {
   min-height: 100%;

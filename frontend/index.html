@@ -133,6 +133,14 @@
       </button>
     </div>
     <div class="session-reveal" aria-hidden="true"></div>
+    <section id="reconnect-overlay" class="reconnect-overlay" aria-live="polite" hidden>
+      <div class="reconnect-card">
+        <span class="reconnect-spinner" aria-hidden="true"></span>
+        <h2 data-i18n="reconnecting">正在重新连接</h2>
+        <p id="reconnect-attempt"></p>
+        <button id="reconnect-disconnect" class="secondary-button" type="button" data-i18n="disconnect">断开</button>
+      </div>
+    </section>
     <section id="notification-toast" class="notification-toast" role="alert" hidden>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13z" /><path d="M8 6.5v3.2M8 11.6h.01" /></svg>
       <span id="notification-toast-message"></span>
