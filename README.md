@@ -71,13 +71,15 @@ Both trust options use HTTPS and WSS for the remote session. The local CA is res
 
 ### During a session
 
-The connection bar provides fullscreen, Ctrl+Alt+Del, Windows key, clipboard, and disconnect controls. It is pinned by default. Unpin it to hide automatically after three seconds; move the pointer to the top edge to reveal it again. On HTTPS, Chromium can capture Windows shortcuts in fullscreen mode.
+The connection bar provides fullscreen, Ctrl+Alt+Del, Windows key, clipboard, file upload, and disconnect controls. It is pinned by default. Unpin it to hide automatically after three seconds; move the pointer to the top edge to reveal it again. On HTTPS, Chromium can capture Windows shortcuts in fullscreen mode.
 
 The default display mode uses actual size, 32-bit lossless graphics, dynamic resolution, the LAN preset, and physical pixels matching the local display scale. Open **Advanced** before connecting to choose fit/fill scaling, 16-bit compressed graphics, or the broadband/low-speed presets. The client sends the browser's time zone and daylight-saving rules; remote Windows must support and allow time zone redirection to apply them.
 
 On HTTPS, Chromium can synchronize text, HTML, and PNG clipboard content automatically. Firefox and HTTP sessions use the clipboard panel for manual text transfer.
 
-Audio, printing, file upload, and microphone redirection are not available yet; see the [Roadmap](#roadmap).
+Copy files in the local file manager and press Ctrl+V over the remote screen, drag files or directories onto it, or click **Send files** to select multiple files. After the remote PC accepts the file list, the client pastes it into remote Explorer automatically. The upload panel shows actual progress. It can be cancelled in the browser before the remote PC starts reading; after that, use the Cancel button in the remote copy window. The panel closes automatically after full success or when a native remote cancellation stops the requests, and stays open for partial failures or errors. Only one upload batch can run at a time: **Send files** is disabled while uploading, and repeated paste or drop attempts show a transient warning without replacing the active upload. Uploads to the remote PC are supported; remote file download and local folder mapping are not.
+
+Audio, printing, and microphone redirection are not available yet; see the [Roadmap](#roadmap).
 
 ## Settings and uninstall
 
@@ -115,12 +117,12 @@ Items marked **HTTPS** need an HTTPS page. Browsers disable the APIs they rely o
 
 ### Phase 2 (B) — Connection reliability, file upload, and smoothness
 
-RDP preparation, port detection, bulk compression, and experience presets are done; file upload, time zone redirection validation, automatic reconnection, and graphics improvements remain.
+RDP preparation, port detection, bulk compression, experience presets, and file upload are done; time zone redirection validation, automatic reconnection, and graphics improvements remain.
 
 - **RDP support checks (done)**: reject Windows editions without RDP hosting support at the start of installation. If a supported edition is missing host components, report that separately and stop; do not install or replace components.
 - **Automatic RDP preparation (done)**: enable local Remote Desktop, restore a disabled TermService, and start it. Report an explicit Group Policy prohibition without overriding it. Do not report readiness when preparation fails.
 - **Automatic RDP port detection (done)**: read and validate the port during installation, then read it again at gateway startup and before each new connection. Do not hard-code 3389 or require manual entry. Once an RDP port change takes effect, Pageway needs no reinstall. Report pending changes or listener failures without restarting RDP or adding public inbound rules for native RDP. System preparation runs only during administrator installation; the running gateway only checks state.
-- **Drag-and-drop upload**: drag files onto the remote screen, then paste them on the remote PC.
+- **File upload (done)**: copy locally and press Ctrl+V over the remote screen, drag files or directories onto it, or select multiple files with **Send files**. The client pastes after remote acceptance and provides actual progress, cancellation, and failure reporting.
 - **Bulk compression (done)**: enable RDP 6.1 bulk compression to reduce bandwidth.
 - **Connection speed presets (done)**: LAN, broadband, and low-speed presets controlling desktop background, font smoothing, desktop composition, window contents while dragging, menu and window animation, and visual styles. LAN (everything on) is the default.
 - **Time zone redirection**: send the browser's time zone and daylight-saving rules when connecting. Remote Windows must support and allow time zone redirection to apply them.

@@ -2,6 +2,13 @@
 
 **English** | [简体中文](CHANGELOG.zh-CN.md)
 
+## [Unreleased]
+
+- Upload local files by copying and pressing Ctrl+V over the remote screen, dragging files or directories onto it, or selecting multiple files with **Send files**. The client pastes automatically after the remote PC accepts the file list.
+- Show actual byte and file progress. Cancel in the browser before the remote PC starts reading, or use the remote copy window's Cancel button after copying starts. Success or native remote cancellation dismisses the panel automatically; partial failures and errors remain visible.
+- Read uploads in 64 KiB chunks. Allow one batch at a time, disable **Send files** while uploading, and show a separate transient warning for repeated paste or drop attempts without replacing the active upload.
+- Handle read errors, session cleanup, and disconnection without changing text, HTML, or PNG clipboard behavior.
+
 ## [1.0.0] - 2026-11-13
 
 First stable release.

@@ -113,6 +113,10 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4.7v4.7H2.5zM8.8 2.5h4.7v4.7H8.8zM2.5 8.8h4.7v4.7H2.5zM8.8 8.8h4.7v4.7H8.8z" /></svg>
         <span class="tool-label" data-i18n="windowsKey">Win 键</span>
       </button>
+      <button id="file-upload-open" class="tool-button" type="button" data-i18n-aria="uploadFiles" data-i18n-title="uploadFiles">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11V2.5M4.5 6 8 2.5 11.5 6M2.5 10v3.5h11V10" /></svg>
+        <span class="tool-label" data-i18n="uploadFiles">传文件</span>
+      </button>
       <button id="clipboard-open" class="tool-button" type="button" data-i18n-aria="textClipboard" data-i18n-title="textClipboard">
         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3" width="9" height="11" rx="1.5" /><rect x="6" y="1.5" width="4" height="3" rx="1" /><path d="M6 8h4M6 10.5h4" /></svg>
         <span class="tool-label" data-i18n="textClipboard">剪贴板</span>
@@ -129,6 +133,20 @@
       </button>
     </div>
     <div class="session-reveal" aria-hidden="true"></div>
+    <section id="notification-toast" class="notification-toast" role="alert" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13z" /><path d="M8 6.5v3.2M8 11.6h.01" /></svg>
+      <span id="notification-toast-message"></span>
+    </section>
+    <section id="file-transfer" class="file-transfer" aria-live="polite" hidden>
+      <div class="file-transfer-heading">
+        <span id="file-transfer-message"></span>
+        <button id="file-transfer-cancel" class="file-transfer-button" type="button" data-i18n="cancelUpload">取消上传</button>
+        <button id="file-transfer-dismiss" class="file-transfer-button" type="button" data-i18n="close" data-i18n-aria="dismissUpload" hidden>关闭</button>
+      </div>
+      <progress id="file-transfer-progress" data-i18n-aria="fileUploading"></progress>
+      <p id="file-transfer-hint" class="file-transfer-hint" data-i18n="fileUploadRemoteCancel" hidden>如需取消，请使用远程复制窗口的取消按钮。</p>
+    </section>
+    <input id="file-picker" type="file" multiple hidden />
     <dialog id="clipboard-dialog" class="clipboard-dialog">
       <h2 data-i18n="clipboardTitle">HTTP 文本剪贴板</h2>
       <p data-i18n="clipboardHelp">在此粘贴本地文本并发送到远程，或复制远程最近发送的文本。</p>

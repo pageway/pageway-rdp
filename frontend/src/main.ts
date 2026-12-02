@@ -8,10 +8,13 @@ import {
     deviceScaleFactor,
     performanceFlags,
     timezoneInfo,
+    RdpFileTransferProvider,
+    type DroppedFile,
 } from '@ird/rdp';
 import { initAppearance, t } from './settings';
 import { classifyError, type ClassifiedError } from './errors';
 import { browserTimezone, performanceFlagsFor, type ConnectionSpeed } from './connection';
+import { filesFromPaste, isRemotePasteShortcut } from './file-transfer';
 
 initAppearance();
 
@@ -43,6 +46,30 @@ const clipboardStatus = document.getElementById('clipboard-status') as HTMLParag
 const clipboardSend = document.getElementById('clipboard-send') as HTMLButtonElement;
 const clipboardReceive = document.getElementById('clipboard-receive') as HTMLButtonElement;
 const clipboardClose = document.getElementById('clipboard-close') as HTMLButtonElement;
+const fileUploadOpen = document.getElementById('file-upload-open') as HTMLButtonElement;
+const filePicker = document.getElementById('file-picker') as HTMLInputElement;
+const fileTransferPanel = document.getElementById('file-transfer')!;
+const fileTransferMessage = document.getElementById('file-transfer-message')!;
+const fileTransferProgress = document.getElementById('file-transfer-progress') as HTMLProgressElement;
+const fileTransferCancel = document.getElementById('file-transfer-cancel') as HTMLButtonElement;
+const fileTransferDismiss = document.getElementById('file-transfer-dismiss') as HTMLButtonElement;
+const fileTransferHint = document.getElementById('file-transfer-hint')!;
+const notificationToast = document.getElementById('notification-toast')!;
+const notificationToastMessage = document.getElementById('notification-toast-message')!;
+
+const UPLOAD_IDLE_CLOSE_MS = 1000;
+
+interface ActiveUpload {
+    id: number;
+    totalFiles: number;
+    totalBytes: number;
+    bytesByFile: Map<number, number>;
+    completedFiles: Set<number>;
+    failedFiles: Set<number>;
+    pastePending: boolean;
+    remoteStarted: boolean;
+    idleTimer?: number;
+}
 
 let userInteraction: any = null;
 let wasmReady: Promise<void> | null = null;
@@ -53,6 +80,11 @@ let remoteClipboardReady = false;
 let toolbarPinned = localStorage.getItem('pageway.pinBar') !== 'false';
 let toolbarHovered = false;
 let displayedError: ClassifiedError | null = null;
+let fileTransferProvider: RdpFileTransferProvider | null = null;
+let activeUpload: ActiveUpload | null = null;
+let uploadSequence = 0;
+let pendingPaste: { timer: number } | null = null;
+let warningToastTimer: number | undefined;
 
 usernameInput.value = localStorage.getItem('pageway.username') || '';
 dynamicResolutionInput.checked = localStorage.getItem('pageway.dynamicResolution') !== 'false';
@@ -103,6 +135,188 @@ function ensureWasm(): Promise<void> {
     return wasmReady;
 }
 
+function formatBytes(bytes: number): string {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit++;
+    }
+    return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+function clearWarningToast() {
+    window.clearTimeout(warningToastTimer);
+    warningToastTimer = undefined;
+    notificationToast.hidden = true;
+}
+
+function showWarningToast(message: string) {
+    clearWarningToast();
+    notificationToastMessage.textContent = message;
+    notificationToast.hidden = false;
+    warningToastTimer = window.setTimeout(clearWarningToast, 3000);
+}
+
+function setActiveUpload(upload: ActiveUpload | null) {
+    if (activeUpload && activeUpload !== upload) {
+        window.clearTimeout(activeUpload.idleTimer);
+    }
+    activeUpload = upload;
+    fileUploadOpen.disabled = upload !== null;
+    if (!upload) {
+        clearWarningToast();
+    }
+}
+
+function scheduleUploadIdleClose(upload: ActiveUpload) {
+    window.clearTimeout(upload.idleTimer);
+    upload.idleTimer = window.setTimeout(() => {
+        if (activeUpload?.id === upload.id && upload.remoteStarted) {
+            fileTransferProvider?.settleUpload();
+        }
+    }, UPLOAD_IDLE_CLOSE_MS);
+}
+
+function showFileTransfer(message: string, inProgress: boolean) {
+    fileTransferPanel.hidden = false;
+    fileTransferMessage.textContent = message;
+    fileTransferProgress.hidden = !inProgress;
+    fileTransferCancel.hidden = !inProgress || Boolean(activeUpload?.remoteStarted);
+    fileTransferDismiss.hidden = inProgress;
+    fileTransferHint.hidden = !inProgress || !activeUpload?.remoteStarted;
+}
+
+function renderUploadProgress() {
+    const upload = activeUpload;
+    if (!upload) {
+        return;
+    }
+
+    const transferred = Array.from(upload.bytesByFile.values()).reduce((sum, bytes) => sum + bytes, 0);
+    if (upload.totalBytes > 0 && transferred > 0) {
+        fileTransferProgress.max = upload.totalBytes;
+        fileTransferProgress.value = transferred;
+    } else {
+        fileTransferProgress.removeAttribute('value');
+    }
+    fileTransferMessage.textContent = `${t('fileUploading')} · ${upload.completedFiles.size}/${upload.totalFiles} · ${formatBytes(transferred)} / ${formatBytes(upload.totalBytes)}`;
+}
+
+function configureFileTransfer(provider: RdpFileTransferProvider) {
+    provider.on('format-list-response', (accepted) => {
+        const upload = activeUpload;
+        if (!accepted || !upload?.pastePending) {
+            return;
+        }
+        upload.pastePending = false;
+        fileTransferMessage.textContent = t('fileUploadWaiting');
+        userInteraction?.ctrlV();
+    });
+    provider.on('upload-started', () => {
+        const upload = activeUpload;
+        if (!upload || upload.remoteStarted) {
+            return;
+        }
+        upload.remoteStarted = true;
+        fileTransferCancel.hidden = true;
+        fileTransferHint.hidden = false;
+        scheduleUploadIdleClose(upload);
+    });
+    provider.on('upload-progress', (progress) => {
+        const upload = activeUpload;
+        if (!upload) {
+            return;
+        }
+        upload.bytesByFile.set(progress.fileIndex, Math.min(progress.bytesTransferred, progress.totalBytes));
+        renderUploadProgress();
+        scheduleUploadIdleClose(upload);
+    });
+    provider.on('upload-complete', (_file, index) => {
+        activeUpload?.completedFiles.add(index);
+        renderUploadProgress();
+    });
+    provider.on('error', (error) => {
+        if (error.direction === 'upload' && error.fileIndex !== undefined) {
+            activeUpload?.failedFiles.add(error.fileIndex);
+        }
+    });
+}
+
+function startFileUpload(files: File[] | DroppedFile[]) {
+    const provider = fileTransferProvider;
+    if (!sessionActive || !provider || files.length === 0) {
+        return;
+    }
+
+    if (activeUpload) {
+        showWarningToast(t('fileUploadBusy'));
+        return;
+    }
+
+    const upload: ActiveUpload = {
+        id: ++uploadSequence,
+        totalFiles: files.filter((file) => !('isDirectory' in file && file.isDirectory)).length,
+        totalBytes: files.reduce((sum, file) => sum + file.size, 0),
+        bytesByFile: new Map(),
+        completedFiles: new Set(),
+        failedFiles: new Set(),
+        pastePending: true,
+        remoteStarted: false,
+    };
+    setActiveUpload(upload);
+    showFileTransfer(t('fileUploadPreparing'), true);
+    fileTransferProgress.removeAttribute('value');
+
+    let completion: Promise<void>;
+    try {
+        completion = provider.uploadFiles(files).completion;
+    } catch (error) {
+        if (activeUpload?.id === upload.id) {
+            setActiveUpload(null);
+            showFileTransfer(t('fileUploadFailed'), false);
+        }
+        console.error('File upload failed', error);
+        return;
+    }
+
+    void completion.then(
+        () => {
+            if (activeUpload?.id !== upload.id) {
+                return;
+            }
+            const partial = upload.failedFiles.size > 0;
+            setActiveUpload(null);
+            if (partial) {
+                showFileTransfer(t('fileUploadPartial'), false);
+            } else {
+                fileTransferPanel.hidden = true;
+            }
+        },
+        (error) => {
+            if (activeUpload?.id !== upload.id) {
+                return;
+            }
+            setActiveUpload(null);
+            const cancelled = error instanceof Error && error.name === 'AbortError';
+            if (cancelled) {
+                fileTransferPanel.hidden = true;
+            } else {
+                showFileTransfer(t('fileUploadFailed'), false);
+                console.error('File upload failed', error);
+            }
+        },
+    );
+}
+
+function clearPendingPaste() {
+    if (pendingPaste) {
+        window.clearTimeout(pendingPaste.timer);
+        pendingPaste = null;
+    }
+}
+
 function mountComponent(): HTMLElement {
     const el = document.createElement('iron-remote-desktop');
     el.setAttribute('scale', scaleModeInput.value);
@@ -110,6 +324,9 @@ function mountComponent(): HTMLElement {
     (el as any).module = Backend;
     el.addEventListener('ready', (e: Event) => {
         userInteraction = (e as CustomEvent).detail.irgUserInteraction;
+        fileTransferProvider = new RdpFileTransferProvider({ chunkSize: 64 * 1024 });
+        configureFileTransfer(fileTransferProvider);
+        userInteraction.enableFileTransfer(fileTransferProvider);
         userInteraction.onClipboardRemoteUpdateCallback(() => {
             remoteClipboardReady = true;
             clipboardOpen.classList.add('has-update');
@@ -310,8 +527,130 @@ clipboardReceive.addEventListener('click', () => {
     setClipboardStatus(t(document.execCommand('copy') ? 'clipboardCopied' : 'clipboardCopyManual'));
 });
 
+fileUploadOpen.addEventListener('click', () => {
+    showToolbar();
+    filePicker.click();
+});
+
+filePicker.addEventListener('change', () => {
+    const files = Array.from(filePicker.files ?? []);
+    filePicker.value = '';
+    startFileUpload(files);
+});
+
+fileTransferCancel.addEventListener('click', () => {
+    const upload = activeUpload;
+    if (!upload || !fileTransferProvider || upload.remoteStarted) {
+        return;
+    }
+
+    fileTransferProvider.cancelUpload();
+    setActiveUpload(null);
+    fileTransferPanel.hidden = true;
+});
+
+fileTransferDismiss.addEventListener('click', () => {
+    fileTransferPanel.hidden = true;
+});
+
+window.addEventListener(
+    'keydown',
+    (event) => {
+        if (
+            !sessionActive ||
+            clipboardDialog.open ||
+            !event.composedPath().includes(screenView) ||
+            !isRemotePasteShortcut(event)
+        ) {
+            return;
+        }
+
+        event.stopImmediatePropagation();
+        if (event.repeat) {
+            event.preventDefault();
+            return;
+        }
+
+        clearPendingPaste();
+        const pending = { timer: 0 };
+        pendingPaste = pending;
+        pending.timer = window.setTimeout(() => {
+            if (pendingPaste === pending) {
+                pendingPaste = null;
+                userInteraction?.ctrlV();
+            }
+        }, 0);
+    },
+    true,
+);
+
+window.addEventListener('paste', (event) => {
+    if (!pendingPaste) {
+        return;
+    }
+    clearPendingPaste();
+
+    const { files, hasFiles } = filesFromPaste(event.clipboardData);
+    if (!hasFiles) {
+        userInteraction?.ctrlV();
+        return;
+    }
+
+    event.preventDefault();
+    if (activeUpload) {
+        showWarningToast(t('fileUploadBusy'));
+    } else if (files.length > 0) {
+        startFileUpload(files);
+    } else {
+        fileTransferProvider?.cancelUpload();
+        setActiveUpload(null);
+        showFileTransfer(t('filePasteUnavailable'), false);
+    }
+});
+
+screenView.addEventListener('dragover', (event) => {
+    if (sessionActive && Array.from(event.dataTransfer?.types ?? []).includes('Files')) {
+        if (activeUpload) {
+            event.preventDefault();
+            if (event.dataTransfer) {
+                event.dataTransfer.dropEffect = 'none';
+            }
+            return;
+        }
+        fileTransferProvider?.handleDragOver(event);
+    }
+});
+
+screenView.addEventListener('drop', async (event) => {
+    const provider = fileTransferProvider;
+    if (!sessionActive || !provider) {
+        return;
+    }
+    if (activeUpload) {
+        event.preventDefault();
+        showWarningToast(t('fileUploadBusy'));
+        return;
+    }
+
+    try {
+        const files = await provider.handleDrop(event);
+        if (files.length > 0) {
+            startFileUpload(files);
+        }
+    } catch (error) {
+        console.error('Failed to read dropped files', error);
+        showFileTransfer(t('fileUploadFailed'), false);
+    }
+});
+
 function finishSession() {
     sessionActive = false;
+    clearPendingPaste();
+    setActiveUpload(null);
+    fileTransferProvider?.dispose();
+    fileTransferProvider = null;
+    fileTransferPanel.hidden = true;
+    filePicker.value = '';
     window.clearTimeout(toolbarTimer);
     sessionTools.classList.remove('auto-hidden');
     sessionTools.hidden = true;
