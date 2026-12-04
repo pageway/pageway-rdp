@@ -10,16 +10,17 @@ Self-hosted remote desktop for a Windows PC, delivered through its own web page.
 [![Release workflow](https://github.com/pageway/pageway-rdp/actions/workflows/release.yml/badge.svg)](https://github.com/pageway/pageway-rdp/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-<img src="docs/images/login.png" alt="Pageway RDP Windows sign-in page" width="480">
-
 ## Features
 
 - Runs directly on the controlled Windows PC and connects only to its local RDP service.
 - Uses IronRDP in the browser for CredSSP/NLA, desktop decoding, and rendering.
 - Supports dynamic resolution, HiDPI physical-pixel rendering, actual-size/fit/fill scaling, and 32-bit lossless or 16-bit compressed graphics.
-- Enables RDP 6.1 bulk compression, offers LAN/broadband/low-speed presets, and sends the browser's time zone and daylight-saving rules when connecting.
-- Provides fullscreen mode, Ctrl+Alt+Del, Windows key, a pinnable auto-hiding connection bar, and clipboard integration.
-- Includes Simplified Chinese and English interfaces, plus light, dark, and system themes.
+- Enables RDP 6.1 bulk compression and offers LAN, broadband, and low-speed experience presets.
+- Uploads local files through paste or the file picker, and files or directories through drag-and-drop, with progress and native remote cancellation.
+- Automatically reconnects after network interruptions, with five visible rounds and immediate intentional disconnect.
+- Provides fullscreen mode, Ctrl+Alt+Del, Windows key, clipboard integration, and a pinnable auto-hiding connection bar on any screen edge.
+- Shares one settings dialog between sign-in and the remote screen, with Simplified Chinese and English interfaces and light, dark, and system themes.
+- Reports localized connection errors with expandable original details, including sessions taken over by another connection.
 - Ships x64 and ARM64 installers.
 
 ## Requirements
@@ -36,8 +37,8 @@ Download the appropriate installer from [Releases](https://github.com/pageway/pa
 
 | Architecture | File |
 | --- | --- |
-| x64 (AMD64) | `Pageway-RDP-Setup-1.0.0-windows-x64.exe` |
-| ARM64 | `Pageway-RDP-Setup-1.0.0-windows-arm64.exe` |
+| x64 (AMD64) | `Pageway-RDP-Setup-1.1.0-windows-x64.exe` |
+| ARM64 | `Pageway-RDP-Setup-1.1.0-windows-arm64.exe` |
 
 The bilingual installer requires administrator approval and defaults to web port `7172`. It enables Remote Desktop, restores and starts a disabled TermService, detects the actual RDP listener, adds a firewall exception for Pageway RDP, and starts Pageway RDP after Windows sign-in. Setup stops with an explicit error if Group Policy prohibits Remote Desktop; it does not override the policy.
 
@@ -71,13 +72,21 @@ Both trust options use HTTPS and WSS for the remote session. The local CA is res
 
 ### During a session
 
-The connection bar provides fullscreen, Ctrl+Alt+Del, Windows key, clipboard, file upload, and disconnect controls. It is pinned by default. Unpin it to hide automatically after three seconds; move the pointer to the top edge to reveal it again. On HTTPS, Chromium can capture Windows shortcuts in fullscreen mode.
+The connection bar provides fullscreen, Ctrl+Alt+Del, Windows key, clipboard, file upload, settings, and disconnect controls. It is pinned by default. Unpin it to hide automatically after three seconds; move the pointer over the small indicator at the selected screen edge to reveal it again. On HTTPS, Chromium can capture Windows shortcuts in fullscreen mode.
 
-The default display mode uses actual size, 32-bit lossless graphics, dynamic resolution, the LAN preset, and physical pixels matching the local display scale. Open **Advanced** before connecting to choose fit/fill scaling, 16-bit compressed graphics, or the broadband/low-speed presets. The client sends the browser's time zone and daylight-saving rules; remote Windows must support and allow time zone redirection to apply them.
+The default display mode uses actual size, 32-bit lossless graphics, dynamic resolution, the LAN preset, and physical pixels matching the local display scale. Open **Settings** from the sign-in page or connection bar to change appearance, connection options, or the connection bar position (top, bottom, left, or right). Connection options apply on the next connection and are read-only during an active session; language, theme, and bar position remain adjustable.
+
+The client sends the browser's time zone and daylight-saving rules. Remote Windows must support and allow time zone redirection; end-to-end validation is still pending, so this is not a verified feature of this release.
 
 On HTTPS, Chromium can synchronize text, HTML, and PNG clipboard content automatically. Firefox and HTTP sessions use the clipboard panel for manual text transfer.
 
 Copy files in the local file manager and press Ctrl+V over the remote screen, drag files or directories onto it, or click **Send files** to select multiple files. After the remote PC accepts the file list, the client pastes it into remote Explorer automatically. The upload panel shows actual progress. It can be cancelled in the browser before the remote PC starts reading; after that, use the Cancel button in the remote copy window. The panel closes automatically after full success or when a native remote cancellation stops the requests, and stays open for partial failures or errors. Only one upload batch can run at a time: **Send files** is disabled while uploading, and repeated paste or drop attempts show a transient warning without replacing the active upload. Uploads to the remote PC are supported; remote file download and local folder mapping are not.
+
+### Network interruptions and errors
+
+If the server provides auto-reconnect information, Pageway RDP automatically reconnects after a network interruption. It shows up to five rounds of about 20 seconds each. Each round starts connecting immediately; a failed connection is retried serially after five seconds. A connection still in progress may run past the round boundary. Resizing while disconnected is applied when the session recovers.
+
+Click **Disconnect** to leave immediately, including during reconnection. If all rounds fail, the sign-in page reports the failure and keeps the last connection error under **Details**. A session taken over by another connection is reported separately and is not retried. Reconnect information stays in session memory and is not saved.
 
 Audio, printing, and microphone redirection are not available yet; see the [Roadmap](#roadmap).
 
@@ -103,7 +112,7 @@ Uninstalling does not disable Windows Remote Desktop, because it may have been e
 
 ## Roadmap
 
-Pageway RDP focuses on everyday remote desktop use, handling the capabilities below as closely as possible to the native Windows Remote Desktop client (mstsc). The foundation phase was completed in 1.0.0; the remaining work is grouped into phases B and C, each tested on real Windows hosts and released as its own minor version. The product boundary is the same in every phase: Pageway RDP connects only to the PC's own Remote Desktop service, has no central server, and installs no Windows components. Except for items marked as done, these are future goals rather than current features.
+Pageway RDP focuses on everyday remote desktop use, handling the capabilities below as closely as possible to the native Windows Remote Desktop client (mstsc). The foundation phase was completed in 1.0.0. Version 1.1.0 delivers RDP preparation, port detection, file upload, automatic reconnection, and connection experience settings; phase B is not complete yet. The remaining work is grouped into phases B and C and can be released incrementally after testing on real Windows hosts. The product boundary is unchanged: Pageway RDP connects only to the PC's own Remote Desktop service, has no central server, and installs no Windows components. Except for items marked as done, these are future goals rather than current features.
 
 Items marked **HTTPS** need an HTTPS page. Browsers disable the APIs they rely on in limited mode.
 
@@ -117,7 +126,7 @@ Items marked **HTTPS** need an HTTPS page. Browsers disable the APIs they rely o
 
 ### Phase 2 (B) — Connection reliability, file upload, and smoothness
 
-RDP preparation, port detection, bulk compression, experience presets, and file upload are done; time zone redirection validation, automatic reconnection, and graphics improvements remain.
+RDP preparation, port detection, bulk compression, experience presets, file upload, and automatic reconnection are included in 1.1.0. Time zone redirection validation and graphics improvements remain.
 
 - **RDP support checks (done)**: reject Windows editions without RDP hosting support at the start of installation. If a supported edition is missing host components, report that separately and stop; do not install or replace components.
 - **Automatic RDP preparation (done)**: enable local Remote Desktop, restore a disabled TermService, and start it. Report an explicit Group Policy prohibition without overriding it. Do not report readiness when preparation fails.
@@ -125,8 +134,8 @@ RDP preparation, port detection, bulk compression, experience presets, and file 
 - **File upload (done)**: copy locally and press Ctrl+V over the remote screen, drag files or directories onto it, or select multiple files with **Send files**. The client pastes after remote acceptance and provides actual progress, cancellation, and failure reporting.
 - **Bulk compression (done)**: enable RDP 6.1 bulk compression to reduce bandwidth.
 - **Connection speed presets (done)**: LAN, broadband, and low-speed presets controlling desktop background, font smoothing, desktop composition, window contents while dragging, menu and window animation, and visual styles. LAN (everything on) is the default.
-- **Time zone redirection**: send the browser's time zone and daylight-saving rules when connecting. Remote Windows must support and allow time zone redirection to apply them.
-- **Automatic reconnection**: retain the server's auto-reconnect information for the session lifetime, reconnect after a network drop, and show reconnection status. An intentional disconnect must not trigger reconnection.
+- **Time zone redirection (validation pending)**: send the browser's time zone and daylight-saving rules when connecting. Remote Windows must support and allow time zone redirection to apply them; end-to-end behavior is not verified yet.
+- **Automatic reconnection (done)**: keep server-provided reconnect information only in session memory, reconnect after a network drop, and show up to five rounds. Intentional disconnect exits immediately and discards late connections.
 - **Graphics pipeline (RDPGFX)**: start with Planar, ClearCodec, and RemoteFX Progressive, then add H.264 AVC420/AVC444 decoding through WebCodecs (HTTPS). The color-depth option then follows mstsc's "Highest quality (32-bit)" meaning.
 - **Release check**: cover default and custom RDP ports, port changes, disabled services, policy restrictions, and missing components. Exercise upload, graphics negotiation, and reconnection, and compare image quality, smoothness, and bandwidth.
 

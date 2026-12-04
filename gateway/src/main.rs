@@ -6,7 +6,7 @@ mod web_tls;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -602,17 +602,32 @@ async fn relay(
     ws: WebSocket,
     tls_stream: tokio_rustls::client::TlsStream<TcpStream>,
 ) -> Result<()> {
+    const PING_INTERVAL: Duration = Duration::from_secs(3);
+    const PONG_TIMEOUT: Duration = Duration::from_secs(6);
+
     let (mut tls_read, mut tls_write) = tokio::io::split(tls_stream);
     let (mut ws_sink, mut ws_stream) = ws.split();
+    let mut ping_interval = tokio::time::interval(PING_INTERVAL);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_pong = Instant::now();
 
     let mut tcp_buf = vec![0u8; 64 * 1024];
 
     loop {
         tokio::select! {
+            _ = ping_interval.tick() => {
+                if last_pong.elapsed() >= PONG_TIMEOUT {
+                    return Err(anyhow!("websocket heartbeat timed out"));
+                }
+                ws_sink.send(Message::Ping(Vec::new().into())).await?;
+            }
             message = ws_stream.next() => {
                 match message {
                     Some(Ok(Message::Binary(bytes))) => {
                         tls_write.write_all(&bytes).await?;
+                    }
+                    Some(Ok(Message::Pong(_))) => {
+                        last_pong = Instant::now();
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(_)) => {}

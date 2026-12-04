@@ -12,7 +12,7 @@ import {
     type DroppedFile,
 } from '@ird/rdp';
 import { initAppearance, t } from './settings';
-import { classifyError, type ClassifiedError } from './errors';
+import { classifyError, classifyTermination, type ClassifiedError } from './errors';
 import { browserTimezone, performanceFlagsFor, type ConnectionSpeed } from './connection';
 import { filesFromPaste, isRemotePasteShortcut } from './file-transfer';
 
@@ -31,6 +31,7 @@ const connectBtn = document.getElementById('connect-btn') as HTMLButtonElement;
 const statusEl = document.getElementById('status') as HTMLDivElement;
 const securityNotice = document.getElementById('security-notice')!;
 const sessionTools = document.getElementById('session-tools')!;
+const sessionReveal = document.querySelector<HTMLElement>('.session-reveal')!;
 const pinToggle = document.getElementById('pin-toggle') as HTMLButtonElement;
 const connectionName = document.getElementById('connection-name')!;
 const secureIcon = document.getElementById('secure-icon')!;
@@ -59,8 +60,15 @@ const notificationToastMessage = document.getElementById('notification-toast-mes
 const reconnectOverlay = document.getElementById('reconnect-overlay')!;
 const reconnectTitle = reconnectOverlay.querySelector('h2')!;
 const reconnectAttempt = document.getElementById('reconnect-attempt')!;
+const settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
+const settingsForm = document.getElementById('settings-form') as HTMLFormElement;
+const settingsConnectionHint = document.getElementById('settings-connection-hint')!;
+const toolbarPositionInput = document.getElementById('toolbar-position') as HTMLSelectElement;
 
 const UPLOAD_IDLE_CLOSE_MS = 1000;
+const TRANSPORT_HEALTH_INTERVAL_MS = 1500;
+const TRANSPORT_HEALTH_TIMEOUT_MS = 1500;
+const TRANSPORT_HEALTH_FAILURE_LIMIT = 3;
 
 interface ActiveUpload {
     id: number;
@@ -77,8 +85,11 @@ interface ActiveUpload {
 let userInteraction: any = null;
 let wasmReady: Promise<void> | null = null;
 let resizeTimer: number | undefined;
+let transportWatchdog: number | undefined;
+let transportWatchdogGeneration = 0;
 let toolbarTimer: number | undefined;
 let sessionActive = false;
+let sessionDynamicResolution = true;
 let remoteClipboardReady = false;
 let toolbarPinned = localStorage.getItem('pageway.pinBar') !== 'false';
 let toolbarHovered = false;
@@ -92,15 +103,37 @@ let reconnectedTimer: number | undefined;
 let disconnectRequested = false;
 let reconnecting = false;
 let reconnectAttemptNumber = 0;
-let reconnectMaximumAttempts = 20;
+let reconnectMaximumAttempts = 5;
+type ToolbarPosition = 'top' | 'bottom' | 'left' | 'right';
+const storedToolbarPosition = localStorage.getItem('pageway.toolbarPosition');
+let toolbarPosition: ToolbarPosition = ['top', 'bottom', 'left', 'right'].includes(storedToolbarPosition || '')
+    ? (storedToolbarPosition as ToolbarPosition)
+    : 'top';
+
+function restoreConnectionSettings() {
+    dynamicResolutionInput.checked = localStorage.getItem('pageway.dynamicResolution') !== 'false';
+    const storedScale = localStorage.getItem('pageway.scale');
+    scaleModeInput.value = storedScale === 'fit' || storedScale === 'full' ? storedScale : 'real';
+    graphicsModeInput.value = localStorage.getItem('pageway.graphics') === 'compressed' ? 'compressed' : 'lossless';
+    const storedSpeed = localStorage.getItem('pageway.connectionSpeed');
+    connectionSpeedInput.value = storedSpeed === 'broadband' || storedSpeed === 'low' ? storedSpeed : 'lan';
+    toolbarPositionInput.value = toolbarPosition;
+}
+
+function updateConnectionSettingsAvailability() {
+    dynamicResolutionInput.disabled = sessionActive;
+    scaleModeInput.disabled = sessionActive;
+    graphicsModeInput.disabled = sessionActive;
+    connectionSpeedInput.disabled = sessionActive;
+    const messageKey = sessionActive ? 'settingsSessionLocked' : 'settingsNextConnection';
+    settingsConnectionHint.dataset.i18n = messageKey;
+    settingsConnectionHint.textContent = t(messageKey);
+}
 
 usernameInput.value = localStorage.getItem('pageway.username') || '';
-dynamicResolutionInput.checked = localStorage.getItem('pageway.dynamicResolution') !== 'false';
-const storedScale = localStorage.getItem('pageway.scale');
-scaleModeInput.value = storedScale === 'fit' || storedScale === 'full' ? storedScale : 'real';
-graphicsModeInput.value = localStorage.getItem('pageway.graphics') === 'compressed' ? 'compressed' : 'lossless';
-const storedSpeed = localStorage.getItem('pageway.connectionSpeed');
-connectionSpeedInput.value = storedSpeed === 'broadband' || storedSpeed === 'low' ? storedSpeed : 'lan';
+restoreConnectionSettings();
+sessionTools.dataset.position = toolbarPosition;
+document.body.dataset.toolbarPosition = toolbarPosition;
 securityNotice.hidden = window.isSecureContext;
 document.getElementById('connection-host')!.textContent = window.location.hostname;
 
@@ -335,7 +368,54 @@ function renderReconnectAttempt() {
         .replace('{maximum}', `${reconnectMaximumAttempts}`);
 }
 
+function stopTransportWatchdog() {
+    transportWatchdogGeneration++;
+    window.clearTimeout(transportWatchdog);
+    transportWatchdog = undefined;
+}
+
+function startTransportWatchdog() {
+    stopTransportWatchdog();
+    const interaction = userInteraction;
+    if (!sessionActive || !interaction) {
+        return;
+    }
+
+    const generation = transportWatchdogGeneration;
+    let failures = 0;
+    const check = async () => {
+        if (generation !== transportWatchdogGeneration || !sessionActive || userInteraction !== interaction) {
+            return;
+        }
+
+        try {
+            const response = await fetch('/pageway/ping', {
+                cache: 'no-store',
+                signal: AbortSignal.timeout(TRANSPORT_HEALTH_TIMEOUT_MS),
+            });
+            failures = response.ok ? 0 : failures + 1;
+        } catch {
+            failures++;
+        }
+
+        if (generation !== transportWatchdogGeneration || !sessionActive || userInteraction !== interaction) {
+            return;
+        }
+        if (failures >= TRANSPORT_HEALTH_FAILURE_LIMIT) {
+            console.warn('[Pageway] Transport health check failure limit reached; aborting the current transport.');
+            stopTransportWatchdog();
+            interaction.abort();
+            return;
+        }
+        transportWatchdog = window.setTimeout(check, TRANSPORT_HEALTH_INTERVAL_MS);
+    };
+
+    transportWatchdog = window.setTimeout(check, TRANSPORT_HEALTH_INTERVAL_MS);
+}
+
 function showReconnecting(attempt: number, maximumAttempts: number) {
+    console.info(`[Pageway] Reconnect attempt ${attempt} of ${maximumAttempts}.`);
+    stopTransportWatchdog();
     window.clearTimeout(reconnectedTimer);
     reconnecting = true;
     reconnectAttemptNumber = attempt;
@@ -351,11 +431,13 @@ function showReconnecting(attempt: number, maximumAttempts: number) {
     filePicker.value = '';
     clearWarningToast();
     clipboardDialog.close();
+    settingsDialog.close();
     remoteClipboardReady = false;
     clipboardOpen.classList.remove('has-update');
 }
 
 function showReconnected() {
+    console.info('[Pageway] Reconnect succeeded.');
     reconnecting = false;
     reconnectTitle.textContent = t('reconnected');
     reconnectAttempt.textContent = '';
@@ -364,6 +446,7 @@ function showReconnected() {
     }, 600);
     sessionTools.hidden = false;
     showToolbar();
+    startTransportWatchdog();
 }
 
 function mountComponent(): HTMLElement {
@@ -373,7 +456,9 @@ function mountComponent(): HTMLElement {
     (el as any).module = Backend;
     el.addEventListener('ready', (e: Event) => {
         userInteraction = (e as CustomEvent).detail.irgUserInteraction;
-        fileTransferProvider = new RdpFileTransferProvider({ chunkSize: 64 * 1024 });
+        fileTransferProvider = new RdpFileTransferProvider({
+            chunkSize: 64 * 1024,
+        });
         configureFileTransfer(fileTransferProvider);
         userInteraction.enableFileTransfer(fileTransferProvider);
         userInteraction.onReconnectingCallback(showReconnecting);
@@ -415,7 +500,7 @@ function renderError() {
     const details = document.createElement('details');
     details.className = 'status-details';
     const summary = document.createElement('summary');
-    summary.textContent = t('technicalDetails');
+    summary.textContent = t('errorDetails');
     const raw = document.createElement('pre');
     raw.textContent = displayedError.details;
     details.append(summary, raw);
@@ -453,12 +538,13 @@ function desktopSize() {
 }
 
 function resizeSession() {
-    if (!sessionActive || !dynamicResolutionInput.checked) {
+    if (!sessionActive || !sessionDynamicResolution) {
         return;
     }
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
         const size = desktopSize();
+        console.info(`[Pageway] Resize requested: ${size.width}x${size.height}.`);
         userInteraction?.resize(size.width, size.height, displayScale().desktop);
     }, 200);
 }
@@ -467,11 +553,11 @@ window.addEventListener('resize', resizeSession);
 
 function scheduleToolbarHide() {
     window.clearTimeout(toolbarTimer);
-    if (!sessionActive || toolbarPinned || toolbarHovered || clipboardDialog.open) {
+    if (!sessionActive || toolbarPinned || toolbarHovered || clipboardDialog.open || settingsDialog.open) {
         return;
     }
     toolbarTimer = window.setTimeout(() => {
-        if (!toolbarPinned && !toolbarHovered && !clipboardDialog.open) {
+        if (!toolbarPinned && !toolbarHovered && !clipboardDialog.open && !settingsDialog.open) {
             sessionTools.classList.add('auto-hidden');
         }
     }, 3000);
@@ -498,11 +584,38 @@ sessionTools.addEventListener('mouseleave', () => {
     scheduleToolbarHide();
 });
 
-window.addEventListener('mousemove', (event) => {
-    if (sessionActive && event.clientY <= 6) {
+sessionReveal.addEventListener('mouseenter', showToolbar);
+
+document.querySelectorAll<HTMLButtonElement>('.open-settings').forEach((button) => {
+    button.addEventListener('click', () => {
+        restoreConnectionSettings();
+        updateConnectionSettingsAvailability();
         showToolbar();
-    }
+        settingsDialog.showModal();
+    });
 });
+
+settingsForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    localStorage.setItem('pageway.dynamicResolution', `${dynamicResolutionInput.checked}`);
+    localStorage.setItem('pageway.scale', scaleModeInput.value);
+    localStorage.setItem('pageway.graphics', graphicsModeInput.value);
+    localStorage.setItem('pageway.connectionSpeed', connectionSpeedInput.value);
+    toolbarPosition = toolbarPositionInput.value as ToolbarPosition;
+    localStorage.setItem('pageway.toolbarPosition', toolbarPosition);
+    sessionTools.dataset.position = toolbarPosition;
+    document.body.dataset.toolbarPosition = toolbarPosition;
+    settingsDialog.close();
+    showToolbar();
+});
+
+document.getElementById('settings-close')!.addEventListener('click', () => settingsDialog.close());
+settingsDialog.addEventListener('close', () => {
+    restoreConnectionSettings();
+    scheduleToolbarHide();
+});
+settingsDialog.addEventListener('keydown', (event) => event.stopPropagation());
+settingsDialog.addEventListener('keyup', (event) => event.stopPropagation());
 
 async function updateKeyboardLock() {
     const keyboard = (navigator as any).keyboard;
@@ -540,6 +653,7 @@ document.getElementById('windows-key')!.addEventListener('click', () => userInte
 
 function disconnectSession() {
     disconnectRequested = true;
+    stopTransportWatchdog();
     userInteraction?.shutdown();
 }
 
@@ -567,7 +681,8 @@ clipboardSend.addEventListener('click', async () => {
         await userInteraction.sendClipboardText(clipboardText.value);
         setClipboardStatus(t('clipboardSent'));
     } catch (error) {
-        setClipboardStatus(`${t('clipboardFailed')}: ${error}`);
+        setClipboardStatus(t('clipboardFailed'));
+        console.error('Clipboard operation failed', error);
     }
 });
 
@@ -702,6 +817,7 @@ screenView.addEventListener('drop', async (event) => {
 });
 
 function finishSession() {
+    stopTransportWatchdog();
     sessionActive = false;
     reconnecting = false;
     window.clearTimeout(reconnectedTimer);
@@ -718,6 +834,7 @@ function finishSession() {
     remoteClipboardReady = false;
     clipboardOpen.classList.remove('has-update');
     clipboardDialog.close();
+    settingsDialog.close();
     if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
     }
@@ -732,6 +849,7 @@ form.addEventListener('submit', async (event) => {
 
     connectBtn.disabled = true;
     disconnectRequested = false;
+    sessionDynamicResolution = dynamicResolutionInput.checked;
     setStatus(t('connecting'));
     localStorage.setItem('pageway.username', usernameInput.value);
     localStorage.setItem('pageway.dynamicResolution', `${dynamicResolutionInput.checked}`);
@@ -792,10 +910,21 @@ form.addEventListener('submit', async (event) => {
         setStatus(t('connected'));
         userInteraction.setVisibility(true);
         showToolbar();
+        startTransportWatchdog();
 
         const termination = await sessionInfo.run();
+        const terminationStatus = classifyTermination(termination);
         finishSession();
-        setStatus(`${t('sessionEnded')}: ${termination.reason()}`);
+        if (terminationStatus.messageKey === 'sessionEnded') {
+            setStatus(t('sessionEnded'));
+        } else {
+            displayedError = terminationStatus;
+            renderError();
+        }
+        console.info('[Pageway] RDP session ended', {
+            reason: termination.reason(),
+            errorCode: termination.errorCode(),
+        });
     } catch (error) {
         finishSession();
         if (disconnectRequested) {

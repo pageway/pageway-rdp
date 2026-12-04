@@ -4,6 +4,7 @@ export type Theme = 'system' | 'light' | 'dark';
 const messages = {
     'zh-CN': {
         appTitle: 'Pageway RDP',
+        settings: '设置',
         language: '语言',
         theme: '外观',
         system: '跟随系统',
@@ -15,7 +16,16 @@ const messages = {
         password: '密码',
         usernamePlaceholder: 'Windows 用户名',
         passwordPlaceholder: 'Windows 密码',
-        advanced: '高级',
+        connectionSettings: '连接设置',
+        toolbarSettings: '连接栏',
+        toolbarPosition: '位置',
+        toolbarTop: '上方',
+        toolbarBottom: '下方',
+        toolbarLeft: '左侧',
+        toolbarRight: '右侧',
+        settingsNextConnection: '连接选项将在下次连接时生效。',
+        settingsSessionLocked: '当前会话的连接选项已锁定，断开连接后可修改。',
+        save: '保存',
         dynamicResolution: '窗口大小变化时调整远程分辨率',
         scaleMode: '本地缩放',
         scaleReal: '原始大小（清晰）',
@@ -51,9 +61,11 @@ const messages = {
         errorRdpConnectFailed: '无法连接本机远程桌面。请确认远程桌面服务正在运行，并检查端口配置。',
         errorRdpNegotiationFailed: '远程桌面未接受连接协商。请确认服务和端口配置正确，然后重试。',
         errorRdpTlsFailed: '与远程桌面建立安全通道失败。请检查 Windows 远程桌面安全配置，然后重试。',
-        errorConnectionFailed: '无法连接远程桌面。请重试；如果问题持续，请展开技术详情排查。',
-        technicalDetails: '技术详情',
+        errorConnectionFailed: '无法连接远程桌面。请重试；如果问题持续，请展开详细信息排查。',
+        errorReconnectFailed: '自动重连失败。请检查网络后重新连接。',
+        errorDetails: '详细信息',
         sessionEnded: '会话已结束',
+        sessionTakenOver: '当前会话已被另一个远程桌面连接接管。',
         securityNotice: '当前为受限模式。点此重新选择信任方式。',
         pinBar: '钉住连接栏',
         unpinBar: '取消钉住',
@@ -92,6 +104,7 @@ const messages = {
     },
     en: {
         appTitle: 'Pageway RDP',
+        settings: 'Settings',
         language: 'Language',
         theme: 'Appearance',
         system: 'System',
@@ -103,7 +116,16 @@ const messages = {
         password: 'Password',
         usernamePlaceholder: 'Windows username',
         passwordPlaceholder: 'Windows password',
-        advanced: 'Advanced',
+        connectionSettings: 'Connection',
+        toolbarSettings: 'Connection bar',
+        toolbarPosition: 'Position',
+        toolbarTop: 'Top',
+        toolbarBottom: 'Bottom',
+        toolbarLeft: 'Left',
+        toolbarRight: 'Right',
+        settingsNextConnection: 'Connection options apply the next time you connect.',
+        settingsSessionLocked: 'Connection options are locked during this session. Disconnect to change them.',
+        save: 'Save',
         dynamicResolution: 'Resize the remote desktop with the window',
         scaleMode: 'Local scaling',
         scaleReal: 'Actual size (sharpest)',
@@ -139,9 +161,11 @@ const messages = {
         errorRdpConnectFailed: 'Cannot connect to the local Remote Desktop service. Make sure it is running and check the port configuration.',
         errorRdpNegotiationFailed: 'Remote Desktop did not accept the connection negotiation. Check the service and port configuration, then try again.',
         errorRdpTlsFailed: 'Could not establish a secure channel with Remote Desktop. Check the Windows RDP security configuration and try again.',
-        errorConnectionFailed: 'Cannot connect to Remote Desktop. Try again, or expand the technical details if the problem persists.',
-        technicalDetails: 'Technical details',
+        errorConnectionFailed: 'Cannot connect to Remote Desktop. Try again, or expand Details if the problem persists.',
+        errorReconnectFailed: 'Automatic reconnection failed. Check the network and connect again.',
+        errorDetails: 'Details',
         sessionEnded: 'Session ended',
+        sessionTakenOver: 'This session was taken over by another Remote Desktop connection.',
         securityNotice: 'Limited mode. Select here to choose a trust method again.',
         pinBar: 'Pin connection bar',
         unpinBar: 'Unpin connection bar',
@@ -212,29 +236,26 @@ function applyTranslations() {
     document.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((element) => {
         element.title = t(element.dataset.i18nTitle as MessageKey);
     });
+    document.querySelectorAll<HTMLSelectElement>('[data-appearance]').forEach((element) => {
+        element.value = element.dataset.appearance === 'language' ? language : theme;
+    });
     document.dispatchEvent(new Event('pageway:translated'));
 }
 
 export function initAppearance() {
-    const languageSelect = document.getElementById('language-select') as HTMLSelectElement | null;
-    const themeSelect = document.getElementById('theme-select') as HTMLSelectElement | null;
-
-    if (languageSelect) {
-        languageSelect.value = language;
-        languageSelect.addEventListener('change', () => {
-            language = languageSelect.value as Language;
-            localStorage.setItem('pageway.language', language);
-            applyTranslations();
+    document.querySelectorAll<HTMLSelectElement>('[data-appearance]').forEach((select) => {
+        select.addEventListener('change', () => {
+            if (select.dataset.appearance === 'language') {
+                language = select.value as Language;
+                localStorage.setItem('pageway.language', language);
+                applyTranslations();
+            } else {
+                theme = select.value as Theme;
+                localStorage.setItem('pageway.theme', theme);
+                applyTheme();
+            }
         });
-    }
-    if (themeSelect) {
-        themeSelect.value = theme;
-        themeSelect.addEventListener('change', () => {
-            theme = themeSelect.value as Theme;
-            localStorage.setItem('pageway.theme', theme);
-            applyTheme();
-        });
-    }
+    });
 
     systemTheme.addEventListener('change', () => {
         if (theme === 'system') {

@@ -17,7 +17,7 @@ const vite = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
 });
-const { classifyError } = await vite.ssrLoadModule('/src/errors.ts');
+const { classifyError, classifyTermination } = await vite.ssrLoadModule('/src/errors.ts');
 
 after(() => vite.close());
 
@@ -34,6 +34,7 @@ const pagewayCases = [
     ['PAGEWAY_RDP_CONNECT_FAILED', 'errorRdpConnectFailed'],
     ['PAGEWAY_RDP_NEGOTIATION_FAILED', 'errorRdpNegotiationFailed'],
     ['PAGEWAY_RDP_TLS_FAILED', 'errorRdpTlsFailed'],
+    ['IRON_AUTO_RECONNECT_FAILED', 'errorReconnectFailed'],
 ];
 
 test('maps every Pageway error code and preserves technical details', () => {
@@ -91,5 +92,36 @@ test('keeps unknown errors visible with a generic localized message', () => {
     assert.deepEqual(classifyError('unexpected upstream failure'), {
         messageKey: 'errorConnectionFailed',
         details: 'unexpected upstream failure',
+    });
+});
+
+test('uses a stable reconnect exhaustion message and preserves the last failure', () => {
+    const cause = { kind: () => 7, backtrace: () => 'last reconnect detail' };
+    const error = new Error('IRON_AUTO_RECONNECT_FAILED|Automatic reconnection failed after 5 attempts', { cause });
+    assert.deepEqual(classifyError(error), {
+        messageKey: 'errorReconnectFailed',
+        details: 'last reconnect detail',
+    });
+});
+
+test('maps a structured RDP takeover code without matching display text', () => {
+    const termination = {
+        errorCode: () => 5,
+        reason: () => 'native takeover detail',
+    };
+    assert.deepEqual(classifyTermination(termination), {
+        messageKey: 'sessionTakenOver',
+        details: 'native takeover detail',
+    });
+});
+
+test('keeps ordinary termination on the neutral session-ended path', () => {
+    const termination = {
+        errorCode: () => undefined,
+        reason: () => 'user initiated disconnect',
+    };
+    assert.deepEqual(classifyTermination(termination), {
+        messageKey: 'sessionEnded',
+        details: 'user initiated disconnect',
     });
 });
